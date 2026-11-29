@@ -88,37 +88,23 @@ enum MomentsBackgroundScheduler {
         // Re-schedule immediately so the next refresh is queued
         scheduleMomentsRefresh()
 
-        let bgTask = Task {
-            do {
-                let momentsStore = sharedMomentsStore ?? MomentsStore()
-                let apiConfigStore = sharedAPIConfigStore ?? APIConfigStore()
-                try await periodicMomentsPost(
-                    momentsStore: momentsStore,
-                    apiConfigStore: apiConfigStore
-                )
-                NotificationCenter.default.post(name: momentsDataDidChange, object: nil)
-                task.setTaskCompleted(success: true)
-            } catch {
-                task.setTaskCompleted(success: false)
-            }
-        }
-
-        task.expirationHandler = {
-            bgTask.cancel()
-        }
+        run(task, operation: periodicMomentsPost)
     }
 
     private static func handleStoryEvents(task: BGProcessingTask) {
         scheduleStoryEvents()
+        run(task, operation: checkAndPostStoryEvents)
+    }
 
+    private static func run(
+        _ task: BGTask,
+        operation: @escaping (MomentsStore, APIConfigStore) async throws -> Void
+    ) {
         let bgTask = Task {
             do {
                 let momentsStore = sharedMomentsStore ?? MomentsStore()
                 let apiConfigStore = sharedAPIConfigStore ?? APIConfigStore()
-                try await checkAndPostStoryEvents(
-                    momentsStore: momentsStore,
-                    apiConfigStore: apiConfigStore
-                )
+                try await operation(momentsStore, apiConfigStore)
                 NotificationCenter.default.post(name: momentsDataDidChange, object: nil)
                 task.setTaskCompleted(success: true)
             } catch {

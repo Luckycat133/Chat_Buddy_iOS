@@ -21,7 +21,7 @@ struct GlobalMessageSearchView: View {
         guard !q.isEmpty else { return [] }
 
         return chatStore.sessions.flatMap { session in
-            let title = sessionTitle(session)
+            let title = session.localizedTitle(language: localization.uiLanguage)
             let fallbackPersona = PersonaStore.persona(byId: session.primaryPersonaId) ?? PersonaStore.socialCompanions[0]
 
             return session.displayMessages
@@ -91,13 +91,5 @@ struct GlobalMessageSearchView: View {
         }
         .navigationTitle(isZh ? "全局搜索" : "Global Search")
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func sessionTitle(_ session: ChatSession) -> String {
-        if let groupName = session.groupName, !groupName.isEmpty {
-            return groupName
-        }
-        let names = session.personaIds.compactMap { PersonaStore.persona(byId: $0)?.localizedName(language: localization.uiLanguage) }
-        return names.isEmpty ? (isZh ? "会话" : "Chat") : names.joined(separator: ", ")
     }
 }

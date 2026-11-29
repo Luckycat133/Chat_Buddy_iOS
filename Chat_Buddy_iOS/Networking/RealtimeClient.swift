@@ -105,13 +105,7 @@ public actor RealtimeClient {
     /// Pause without disconnecting (e.g., app background).
     public func pause() async {
         explicitPause = true
-        task?.cancel(with: .goingAway, reason: nil)
-        task = nil
-        continuation?.cancel()
-        continuation = nil
-        heartbeat?.cancel()
-        heartbeat = nil
-        stateValue = .idle
+        closeConnection()
     }
 
     /// Resume after pause (app foreground).
@@ -122,6 +116,10 @@ public actor RealtimeClient {
 
     /// Hard disconnect and clear state.
     public func disconnect() async {
+        closeConnection()
+    }
+
+    private func closeConnection() {
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
         continuation?.cancel()

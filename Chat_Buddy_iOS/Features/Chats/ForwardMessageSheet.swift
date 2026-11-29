@@ -45,7 +45,7 @@ struct ForwardMessageSheet: View {
                                 HStack(spacing: DSSpacing.sm) {
                                     SessionAvatarView(personas: sessionPersonas(session), size: 36)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(sessionTitle(session))
+                                        Text(session.localizedTitle(language: localization.uiLanguage))
                                             .font(DSTypography.footnote.weight(.semibold))
                                             .foregroundStyle(.primary)
                                             .lineLimit(1)
@@ -90,14 +90,6 @@ struct ForwardMessageSheet: View {
         } else {
             selectedSessionIds.insert(sessionId)
         }
-    }
-
-    private func sessionTitle(_ session: ChatSession) -> String {
-        if let groupName = session.groupName, !groupName.isEmpty {
-            return groupName
-        }
-        let names = session.personaIds.compactMap { PersonaStore.persona(byId: $0)?.localizedName(language: localization.uiLanguage) }
-        return names.isEmpty ? (isZh ? "会话" : "Chat") : names.joined(separator: ", ")
     }
 
     private func sessionPersonas(_ session: ChatSession) -> [Persona] {

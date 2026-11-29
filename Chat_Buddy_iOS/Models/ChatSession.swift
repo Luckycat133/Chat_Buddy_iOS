@@ -28,6 +28,12 @@ struct ChatSession: Identifiable, Codable {
     /// True when more than one persona participates.
     var isGroup: Bool { personaIds.count > 1 }
 
+    func localizedTitle(language: AppLanguage) -> String {
+        if let groupName, !groupName.isEmpty { return groupName }
+        let names = personaIds.compactMap { PersonaStore.persona(byId: $0)?.localizedName(language: language) }
+        return names.isEmpty ? (language.resolved == .zh ? "会话" : "Chat") : names.joined(separator: ", ")
+    }
+
     /// First (primary) persona — used for 1v1 views and fallbacks.
     var primaryPersonaId: String { personaIds[0] }
 
