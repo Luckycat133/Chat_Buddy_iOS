@@ -280,6 +280,18 @@ public actor ConversationRepository {
 
     // MARK: Cache-first reads (offline rendering)
 
+    private struct CachedConversationActivity {
+        var latest: CachedMessage?
+        var unreadCount = 0
+
+        mutating func include(_ message: CachedMessage, readThrough: Int) {
+            // The last fetched row wins ties, as in a stable sequence sort.
+            if message.sequence > readThrough { unreadCount += 1 }
+            if let latest, latest.sequence > message.sequence { return }
+            latest = message
+        }
+    }
+
     /// Render the chats list from the SwiftData cache without any network
     /// call. Delta sync (runSync) refreshes the same rows.
     public func cachedConversationList(myActorId: String? = nil) async -> [ConversationListItem] {
@@ -296,18 +308,24 @@ public actor ConversationRepository {
             let actors = (try? self.context.fetch(FetchDescriptor<CachedActor>())) ?? []
             let actorNames = Dictionary(uniqueKeysWithValues: actors.map { ($0.id, $0.publicName) })
 
+            let myMemberships = Dictionary(
+                members.lazy.filter { $0.actorId == myActorId }.map { ($0.conversationId, $0) },
+                uniquingKeysWith: { first, _ in first },
+            )
+            var activity: [String: CachedConversationActivity] = [:]
+            for message in messages where message.deletedAt == nil {
+                let readThrough = myMemberships[message.conversationId]?.lastReadSequence ?? 0
+                activity[message.conversationId, default: .init()].include(message, readThrough: readThrough)
+            }
+
             var items: [ConversationListItem] = []
             for conversation in conversations where !tombstoneSet.contains(conversation.id) {
-                let convMessages = messages
-                    .filter { $0.conversationId == conversation.id && $0.deletedAt == nil }
-                    .sorted { $0.sequence < $1.sequence }
-                let last = convMessages.last
-                let myMember = members.first { $0.conversationId == conversation.id && $0.actorId == myActorId }
+                let summary = activity[conversation.id]
+                let last = summary?.latest
+                let myMember = myMemberships[conversation.id]
                 // A successfully rebuilt, server-listed private direct may
                 // legitimately be empty. Never surface unowned empty chats.
                 guard last != nil || (conversation.type == "direct" && myMember?.status == "active") else { continue }
-                let myRead = myMember?.lastReadSequence ?? 0
-                let unread = convMessages.filter { $0.sequence > myRead }.count
                 let title: String?
                 if conversation.type == "group" {
                     title = conversation.publicName
@@ -321,7 +339,7 @@ public actor ConversationRepository {
                         id: conversation.id,
                         type: conversation.type,
                         publicName: title,
-                        unreadCount: unread,
+                        unreadCount: summary?.unreadCount ?? 0,
                         lastMessagePreview: last?.content,
                         lastActivityAt: last?.createdAt ?? conversation.createdAt,
                     ),

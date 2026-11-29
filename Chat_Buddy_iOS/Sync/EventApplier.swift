@@ -47,7 +47,7 @@ public enum EventApplier {
                     messageClientIdempotencyKey: dto.clientIdempotencyKey,
                     pendingIdempotencyKeys: pendingIdempotencyKeys,
                 )
-                try upsertMessage(dto, id: upsert.id, in: context)
+                try applyMessage(dto, existing: fetchMessage(id: upsert.id, in: context), in: context)
                 if case .applyServerAndReconcileOutbox(let key) = decision {
                     reconciled.insert(key)
                 }
@@ -205,16 +205,20 @@ public enum EventApplier {
             existing.createdByActorId = dto.createdByActorId
             existing.status = dto.status
         } else {
-            context.insert(CachedConversation(
-                id: dto.id,
-                socialGraphId: dto.socialGraphId,
-                type: dto.type,
-                publicName: dto.publicName,
-                createdByActorId: dto.createdByActorId,
-                status: dto.status,
-                createdAt: dto.createdAt,
-            ))
+            insertConversation(dto, in: context)
         }
+    }
+
+    private static func insertConversation(_ dto: RemoteConversationDTO, in context: ModelContext) {
+        context.insert(CachedConversation(
+            id: dto.id,
+            socialGraphId: dto.socialGraphId,
+            type: dto.type,
+            publicName: dto.publicName,
+            createdByActorId: dto.createdByActorId,
+            status: dto.status,
+            createdAt: dto.createdAt,
+        ))
     }
 
     private static func upsertConversationMember(_ upsert: SyncUpsert, in context: ModelContext) throws {
@@ -230,21 +234,25 @@ public enum EventApplier {
             existing.leftAt = dto.leftAt
             existing.lastReadSequence = dto.lastReadSequence ?? existing.lastReadSequence
         } else {
-            context.insert(CachedConversationMember(
-                conversationId: dto.conversationId,
-                actorId: dto.actorId,
-                status: dto.status,
-                role: dto.role,
-                invitedByActorId: dto.invitedByActorId,
-                joinedAt: dto.joinedAt,
-                leftAt: dto.leftAt,
-                lastReadSequence: dto.lastReadSequence ?? 0,
-            ))
+            insertConversationMember(dto, in: context)
         }
     }
 
-    private static func upsertMessage(_ dto: RemoteMessageDTO, id: String, in context: ModelContext) throws {
-        if let existing = try fetchMessage(id: id, in: context) {
+    private static func insertConversationMember(_ dto: RemoteConversationMemberDTO, in context: ModelContext) {
+        context.insert(CachedConversationMember(
+            conversationId: dto.conversationId,
+            actorId: dto.actorId,
+            status: dto.status,
+            role: dto.role,
+            invitedByActorId: dto.invitedByActorId,
+            joinedAt: dto.joinedAt,
+            leftAt: dto.leftAt,
+            lastReadSequence: dto.lastReadSequence ?? 0,
+        ))
+    }
+
+    private static func applyMessage(_ dto: RemoteMessageDTO, existing: CachedMessage?, in context: ModelContext) {
+        if let existing {
             existing.conversationId = dto.conversationId
             existing.senderActorId = dto.senderActorId
             existing.sequence = dto.sequence
@@ -463,7 +471,7 @@ public enum EventApplier {
         }
         for dto in messages where dto.deletedAt == nil {
             if try hasTombstone(table: "messages", rowId: dto.id, in: context) { continue }
-            try upsertMessage(dto, id: dto.id, in: context)
+            try applyMessage(dto, existing: fetchMessage(id: dto.id, in: context), in: context)
         }
         for dto in members {
             // Hydration only fills the read cursor in when absent or
@@ -475,7 +483,7 @@ public enum EventApplier {
                 }
                 existing.status = dto.status
             } else {
-                try applyConversationMember(dto, in: context)
+                insertConversationMember(dto, in: context)
             }
         }
         try context.save()
@@ -548,7 +556,7 @@ public enum EventApplier {
             return
         }
         if let summary, summary.id == conversationId, try fetchConversation(id: conversationId, in: context) == nil {
-            try applyConversation(RemoteConversationDTO(
+            insertConversation(RemoteConversationDTO(
                 id: conversationId, socialGraphId: "", type: summary.type, publicName: summary.publicName,
                 createdByActorId: "", status: "active", createdAt: summary.lastActivityAt ?? Date(),
             ), in: context)
@@ -562,7 +570,7 @@ public enum EventApplier {
                     member.status = "active"
                 }
             } else {
-                try applyConversationMember(RemoteConversationMemberDTO(
+                insertConversationMember(RemoteConversationMemberDTO(
                     id: nil, conversationId: conversationId, actorId: myActorId, status: "active",
                     role: "member", invitedByActorId: nil, joinedAt: nil, leftAt: nil,
                     lastReadSequence: readThrough,
@@ -571,12 +579,13 @@ public enum EventApplier {
         }
         for dto in messages where dto.conversationId == conversationId && dto.deletedAt == nil {
             if try hasTombstone(table: "messages", rowId: dto.id, in: context) { continue }
-            if let present = try fetchMessage(id: dto.id, in: context) {
+            let present = try fetchMessage(id: dto.id, in: context)
+            if let present {
                 guard restoration?.preexistingMessageIDs.contains(present.id) == true,
                       present.deletedAt == nil,
                       present.editedAt.map({ $0 <= (dto.editedAt ?? .distantPast) }) ?? true else { continue }
             }
-            try upsertMessage(dto, id: dto.id, in: context)
+            applyMessage(dto, existing: present, in: context)
         }
         if restoration != nil, let past = serverDeletionCutoff ?? tombstone?.deletedAt {
             let key = archiveReplayKey(conversationId)

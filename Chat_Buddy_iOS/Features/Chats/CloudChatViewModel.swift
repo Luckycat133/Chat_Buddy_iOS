@@ -34,7 +34,6 @@ public final class CloudChatViewModel: ObservableObject {
     /// Authoritative rows read from the server/cache; merged with outbox
     /// snapshots through the pure reducer.
     private var serverMessages: [RemoteMessageDTO] = []
-    private var outboxSnapshots: [OutboxMutationSnapshot] = []
     private var accountId: String?
     /// Non-isolated teardown on purpose — see `LegacyImporter.nonisolated deinit`.
     /// Under `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` this type gets an isolated
@@ -79,8 +78,7 @@ public final class CloudChatViewModel: ObservableObject {
             serverMessages = await conversations.cachedMessages(conversationId: conversationId)
             self.error = String(describing: error)
         }
-        await refreshOutboxSnapshots()
-        rebuildRows()
+        await refreshLiveRows()
         if let actorId = await app.auth.currentActorId(), self.app != nil {
             await conversations.markReadLocally(conversationId: conversationId, myActorId: actorId)
         }
@@ -112,7 +110,10 @@ public final class CloudChatViewModel: ObservableObject {
             }
             nextRestoreCursor = next
             error = nil
-            rebuildRows()
+            rows = serverMessages.filter { $0.deletedAt == nil }
+                .sorted { $0.sequence < $1.sequence }
+                .map(ChatRowModel.fromServer)
+            updateTitleIfNeeded(app)
         } catch {
             guard self.app != nil, !Task.isCancelled else { return }
             if replace { nextRestoreCursor = cursor }
@@ -120,42 +121,40 @@ public final class CloudChatViewModel: ObservableObject {
         }
     }
 
-    nonisolated static func restorePageCursor(_ page: [RemoteMessageDTO], conversationId: String,
-                                  start: Int, limit: Int) throws -> Int? {
-        guard start >= 0, page.count <= limit,
-              Set(page.map(\.id)).count == page.count,
-              page.allSatisfy({ $0.conversationId == conversationId && $0.sequence >= start }),
-              zip(page, page.dropFirst()).allSatisfy({ $0.0.sequence < $0.1.sequence }) else {
+    nonisolated static func restorePageCursor(
+        _ page: [RemoteMessageDTO], conversationId: String, start: Int, limit: Int,
+    ) throws -> Int? {
+        guard start >= 0, page.count <= limit else {
             throw URLError(.cannotParseResponse)
         }
+        var ids = Set<String>()
+        var previousSequence = start - 1
+        for message in page {
+            guard message.conversationId == conversationId, message.sequence > previousSequence,
+                  ids.insert(message.id).inserted else { throw URLError(.cannotParseResponse) }
+            previousSequence = message.sequence
+        }
         guard page.count == limit else { return nil }
-        guard let last = page.map(\.sequence).max(), last < Int.max else {
+        guard let last = page.last?.sequence, last < Int.max else {
             throw URLError(.cannotParseResponse)
         }
         return last + 1
     }
 
-    /// Pull outbox rows for this conversation into pure snapshots.
-    private func refreshOutboxSnapshots() async {
-        guard let app else {
-            outboxSnapshots = []
-            return
-        }
+    private func refreshLiveRows() async {
+        guard let app else { return }
         let entries = await app.outbox.pendingSnapshots(accountId: accountId ?? "")
-        outboxSnapshots = entries.filter { $0.conversationId == conversationId }
+        guard self.app != nil else { return }
+        rows = ChatOutboxReducer.merge(
+            server: serverMessages,
+            outbox: entries.filter { $0.conversationId == conversationId },
+        )
+        updateTitleIfNeeded(app)
     }
 
-    private func rebuildRows() {
-        guard app != nil else { return }
-        if isReadOnlyRestoreWindow {
-            rows = serverMessages.filter { $0.deletedAt == nil }
-                .sorted { $0.sequence < $1.sequence }
-                .map(ChatRowModel.fromServer)
-        } else {
-            rows = ChatOutboxReducer.merge(server: serverMessages, outbox: outboxSnapshots)
-        }
+    private func updateTitleIfNeeded(_ app: CloudAppState) {
         if conversationTitle.isEmpty {
-            conversationTitle = app?.cachedConversationTitle(conversationId: conversationId)
+            conversationTitle = app.cachedConversationTitle(conversationId: conversationId)
                 ?? NSLocalizedString("cloud_chat_title_fallback", comment: "")
         }
     }
@@ -177,8 +176,7 @@ public final class CloudChatViewModel: ObservableObject {
                 conversationId: conversationId,
                 content: text,
             )
-            await refreshOutboxSnapshots()
-            rebuildRows()
+            await refreshLiveRows()
             // 3. Flush; failure keeps the row visible with retry.
             do {
                 _ = try await conversations.flushOne(idempotencyKey: key)
@@ -207,7 +205,6 @@ public final class CloudChatViewModel: ObservableObject {
         } catch {
             self.error = String(describing: error)
         }
-        await refreshOutboxSnapshots()
         await reconcile()
     }
 
@@ -225,14 +222,12 @@ public final class CloudChatViewModel: ObservableObject {
         } catch {
             logger.notice("reconcile failed: \(String(describing: error), privacy: .public)")
         }
-        await refreshOutboxSnapshots()
-        rebuildRows()
+        await refreshLiveRows()
     }
 
     public func flushOutbox() async throws {
         guard !isReadOnlyRestoreWindow, let app = app else { return }
         _ = try await app.conversations.flushOutbox()
-        await refreshOutboxSnapshots()
-        rebuildRows()
+        await refreshLiveRows()
     }
 }
