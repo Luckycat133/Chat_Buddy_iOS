@@ -51,19 +51,7 @@ Pull Request 会在 GitHub Actions 中使用 macOS 26 和 Xcode 26.5 自动构�
 
 ### 终端构建与测试
 
-```bash
-# 构建
-xcodebuild -project Chat_Buddy_iOS.xcodeproj \
-  -scheme Chat_Buddy_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  build
-
-# 测试
-xcodebuild -project Chat_Buddy_iOS.xcodeproj \
-  -scheme Chat_Buddy_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  test
-```
+按[终端构建与测试](docs/DEVELOPMENT.md#终端构建与测试)选择已安装的模拟器，运行构建和测试。
 
 ## 📄 许可协议
 

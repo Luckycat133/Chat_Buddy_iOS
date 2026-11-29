@@ -39,6 +39,14 @@ public final class CachedActor {
     }
 }
 
+extension CachedActor {
+    convenience init(remote dto: RemoteActorDTO) {
+        self.init(id: dto.id, socialGraphId: dto.socialGraphId, type: dto.type,
+                  publicName: dto.publicName, avatarAssetId: dto.avatarAssetId,
+                  templateId: dto.templateId, status: dto.status, updatedAt: Date())
+    }
+}
+
 @Model
 public final class CachedConversation {
     @Attribute(.unique) public var id: String

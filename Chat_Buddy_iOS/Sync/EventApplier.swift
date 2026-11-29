@@ -171,8 +171,21 @@ public enum EventApplier {
 
     private static func upsertActor(_ upsert: SyncUpsert, in context: ModelContext) throws {
         let dto = try decode(RemoteActorDTO.self, upsert: upsert)
-        if let existing = try fetchActor(id: upsert.id, in: context) {
-            existing.socialGraphId = dto.socialGraphId
+        let existing = try fetchActor(id: upsert.id, in: context)
+        applyActor(dto, existing: existing, in: context)
+    }
+
+    static func applyActor(
+        _ dto: RemoteActorDTO,
+        existing: CachedActor?,
+        preserveMissingGraph: Bool = false,
+        in context: ModelContext,
+    ) {
+        if let existing {
+            // The contacts endpoint can omit the graph from its actor projection.
+            if !preserveMissingGraph || !dto.socialGraphId.isEmpty {
+                existing.socialGraphId = dto.socialGraphId
+            }
             existing.type = dto.type
             existing.publicName = dto.publicName
             existing.avatarAssetId = dto.avatarAssetId
@@ -180,16 +193,7 @@ public enum EventApplier {
             existing.status = dto.status
             existing.updatedAt = Date()
         } else {
-            context.insert(CachedActor(
-                id: dto.id,
-                socialGraphId: dto.socialGraphId,
-                type: dto.type,
-                publicName: dto.publicName,
-                avatarAssetId: dto.avatarAssetId,
-                templateId: dto.templateId,
-                status: dto.status,
-                updatedAt: Date(),
-            ))
+            context.insert(CachedActor(remote: dto))
         }
     }
 
@@ -347,7 +351,16 @@ public enum EventApplier {
 
     private static func upsertFriendRequest(_ upsert: SyncUpsert, in context: ModelContext) throws {
         let dto = try decode(RemoteFriendRequestDTO.self, upsert: upsert)
-        if let existing = try fetchFriendRequest(id: upsert.id, in: context) {
+        let existing = try fetchFriendRequest(id: upsert.id, in: context)
+        applyFriendRequest(dto, existing: existing, in: context)
+    }
+
+    static func applyFriendRequest(
+        _ dto: RemoteFriendRequestDTO,
+        existing: CachedFriendRequest?,
+        in context: ModelContext,
+    ) {
+        if let existing {
             existing.status = dto.status
             existing.note = dto.note
         } else {
@@ -364,7 +377,16 @@ public enum EventApplier {
 
     private static func upsertRelationship(_ upsert: SyncUpsert, in context: ModelContext) throws {
         let dto = try decode(RemoteRelationshipDTO.self, upsert: upsert)
-        if let existing = try fetchRelationship(id: upsert.id, in: context) {
+        let existing = try fetchRelationship(id: upsert.id, in: context)
+        applyRelationship(dto, existing: existing, in: context)
+    }
+
+    static func applyRelationship(
+        _ dto: RemoteRelationshipDTO,
+        existing: CachedRelationship?,
+        in context: ModelContext,
+    ) {
+        if let existing {
             existing.state = dto.state
             existing.updatedAt = dto.updatedAt
         } else {
@@ -637,7 +659,7 @@ public enum EventApplier {
     /// abstracted through a generic protocol without macro friction, so
     /// each id-keyed row gets a concrete lookup.
 
-    private static func fetchActor(id: String, in context: ModelContext) throws -> CachedActor? {
+    static func fetchActor(id: String, in context: ModelContext) throws -> CachedActor? {
         try context.fetch(FetchDescriptor<CachedActor>(predicate: #Predicate { $0.id == id })).first
     }
 
@@ -661,11 +683,11 @@ public enum EventApplier {
         try context.fetch(FetchDescriptor<CachedMomentInteraction>(predicate: #Predicate { $0.id == id })).first
     }
 
-    private static func fetchFriendRequest(id: String, in context: ModelContext) throws -> CachedFriendRequest? {
+    static func fetchFriendRequest(id: String, in context: ModelContext) throws -> CachedFriendRequest? {
         try context.fetch(FetchDescriptor<CachedFriendRequest>(predicate: #Predicate { $0.id == id })).first
     }
 
-    private static func fetchRelationship(id: String, in context: ModelContext) throws -> CachedRelationship? {
+    static func fetchRelationship(id: String, in context: ModelContext) throws -> CachedRelationship? {
         try context.fetch(FetchDescriptor<CachedRelationship>(predicate: #Predicate { $0.id == id })).first
     }
 

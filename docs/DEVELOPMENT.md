@@ -10,7 +10,7 @@
 
 - **macOS** Sequoia or later
 - **Xcode** 26.2+
-- **iOS Simulator**: iPhone 17 Pro (iOS 26.2) — installed via Xcode
+- **iOS Simulator**: an installed iOS 26.2 or newer runtime
 - No external Swift package dependencies
 
 ### Setup
@@ -21,25 +21,22 @@ cd Chat_Buddy_iOS
 open Chat_Buddy_iOS.xcodeproj
 ```
 
-Select **iPhone 17 Pro** simulator and press **⌘R** to build and run.
+Select an available iOS simulator and press **⌘R** to build and run.
 
-### Build & Test from Terminal
+### Simulator commands
+
+From the repository root, list the eligible destinations and replace the placeholder with the ID of an installed iOS simulator.
 
 ```bash
-# Build
-xcodebuild \
-  -project Chat_Buddy_iOS.xcodeproj \
-  -scheme Chat_Buddy_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  build
-
-# Test
-xcodebuild \
-  -project Chat_Buddy_iOS.xcodeproj \
-  -scheme Chat_Buddy_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  test
+project=(-project Chat_Buddy_iOS.xcodeproj -scheme Chat_Buddy_iOS)
+xcodebuild "${project[@]}" -showdestinations
+SIMULATOR_UDID="<installed simulator ID>"
+destination="platform=iOS Simulator,id=$SIMULATOR_UDID"
+xcodebuild "${project[@]}" -destination "$destination" build
+xcodebuild "${project[@]}" -destination "$destination" test
 ```
+
+For the CI unit target, append `-only-testing:Chat_Buddy_iOSTests CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-` to the test command. The ad hoc signature enables simulator Keychain tests.
 
 ### Project Structure Overview
 
@@ -63,18 +60,9 @@ xcodebuild \
 | `Chat_Buddy_iOSTests/` | Unit tests |
 | `Chat_Buddy_iOSUITests/` | UI and launch performance tests |
 
-### Configuring the API
+### Cloud configuration
 
-The app is a client — no server-side code needed. Configure your preferred OpenAI-compatible provider:
-
-1. Run the app
-2. Go to **Settings → API Configuration**
-3. Fill in **Base URL**, **API Key**, **Model**
-4. Tap **Test Connection** to verify
-
-Supported providers: DeepSeek, OpenAI, Perplexity, any OpenAI-compatible endpoint.
-
-The API is also required for the **Moments** tab to generate AI persona posts, comments, and reactions.
+The default app signs in to a compatible Chat Buddy backend. Set the backend URLs or select the TestFlight environment using the [runtime configuration](../llms.txt). The server handles model credentials and Moments generation. The local provider stores in the structure overview support legacy data and imports.
 
 ### Adding a New AI Persona
 
@@ -177,7 +165,7 @@ This project uses Xcode's **File System Synchronized** mode. Any `.swift` file a
 | `@State` from `@Environment` at init | Use `.onAppear` / `.task` to sync `@State` from environment objects |
 | Sheet shows stale post data | Pass `postId: String` to sheets and look up from store — don't pass the struct directly |
 | SourceKit "Cannot find X in scope" | False positive from single-file analysis — run full build; trust `BUILD SUCCEEDED` |
-| AI posts not appearing | Ensure API config is set in Settings — `MomentsOrchestrator` needs a valid `activeConfig` |
+| AI posts not appearing | Check the signed-in cloud account, backend feed and delta sync |
 | `.foregroundStyle(.accentColor)` compile error | iOS 26: `.accentColor` is no longer a `ShapeStyle` member — use `Color.accentColor` or `AnyShapeStyle(Color.accentColor)` in ternary expressions |
 | `AnyShapeStyle` in ternary required | When both branches of a ternary are different `ShapeStyle` types (e.g. `.secondary` vs `Color.accentColor`), wrap both in `AnyShapeStyle(...)` to unify the type |
 
@@ -189,7 +177,7 @@ This project uses Xcode's **File System Synchronized** mode. Any `.swift` file a
 
 - **macOS** Sequoia 或更高版本
 - **Xcode** 26.2+
-- **iOS 模拟器**: iPhone 17 Pro (iOS 26.2) — 通过 Xcode 安装
+- **iOS 模拟器**: 通过 Xcode 安装 iOS 26.2 或更新的运行时
 - 无外部 Swift 包依赖
 
 ### 配置
@@ -200,36 +188,15 @@ cd Chat_Buddy_iOS
 open Chat_Buddy_iOS.xcodeproj
 ```
 
-选择 **iPhone 17 Pro** 模拟器，按 **⌘R** 构建并运行。
+选择可用的 iOS 模拟器，按 **⌘R** 构建并运行。
 
 ### 终端构建与测试
 
-```bash
-# 构建
-xcodebuild \
-  -project Chat_Buddy_iOS.xcodeproj \
-  -scheme Chat_Buddy_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  build
+在仓库根目录执行[模拟器命令](#simulator-commands)，将 `SIMULATOR_UDID` 替换为已安装模拟器的 ID。最后一条命令执行测试，限定 CI 单元测试目标时按同节说明追加参数。
 
-# 测试
-xcodebuild \
-  -project Chat_Buddy_iOS.xcodeproj \
-  -scheme Chat_Buddy_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  test
-```
+### 云端配置
 
-### 配置 API
-
-应用是纯客户端，无需服务端。配置你偏好的 OpenAI 兼容服务商：
-
-1. 运行应用
-2. 进入 **设置 → API 配置**
-3. 填写 **Base URL**、**API 密钥**、**模型名称**
-4. 点击 **测试连接** 验证
-
-**朋友圈**标签的 AI 角色发帖、评论、表情反应也依赖此 API 配置。
+默认客户端登录兼容的 Chat Buddy 后端。请按[运行时配置](../llms.txt)设置后端地址或选择 TestFlight 环境。模型凭据和朋友圈生成由服务端管理。下方目录中的本地 Provider 存储用于兼容既有数据和导入。
 
 ### 项目目录概览
 
@@ -314,9 +281,9 @@ xcodebuild \
 | 构建时 `@MainActor` 隔离报错 | 检查 actor 初始化是否引用了 `@MainActor` 属性 |
 | `Text + Text` 废弃警告（iOS 26）| 使用 `VStack` 布局或 `AttributedString` 代替内联样式文本 |
 | Sheet 显示陈旧数据 | 向 Sheet 传递 `postId: String` 并从 Store 查询，不要直接传递结构体 |
-| 模拟器不可用 | 确认已安装 iOS 26.2 模拟器（Xcode → Settings → Platforms） |
+| 模拟器不可用 | 确认已安装与部署目标兼容的 iOS 运行时（Xcode → Settings → Platforms） |
 | 翻译显示为 key | 检查 `Localizable.xcstrings` 中是否已添加对应条目 |
-| AI 动态不出现 | 确认设置中已配置 API — `MomentsOrchestrator` 需要有效的 `activeConfig` |
+| AI 动态不出现 | 检查云账号登录状态、后端动态列表及增量同步 |
 | SourceKit "找不到类型 X" | 单文件分析误报 — 执行完整构建，以 `BUILD SUCCEEDED` 为准 |
 | `.foregroundStyle(.accentColor)` 编译报错 | iOS 26：`.accentColor` 不再是 `ShapeStyle` 成员 — 改用 `Color.accentColor` 或在三元表达式中用 `AnyShapeStyle(Color.accentColor)` |
 | 三元表达式中需要 `AnyShapeStyle` | 两个分支为不同 `ShapeStyle` 类型时（如 `.secondary` vs `Color.accentColor`），需用 `AnyShapeStyle(...)` 统一类型 |

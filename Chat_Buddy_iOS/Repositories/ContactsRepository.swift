@@ -90,7 +90,8 @@ public actor ContactsRepository {
         try await MainActor.run {
             try self.lifetime?.check()
             for dto in actors.items {
-                Self.upsertActor(dto, in: self.context)
+                let existing = try? EventApplier.fetchActor(id: dto.id, in: self.context)
+                EventApplier.applyActor(dto, existing: existing, preserveMissingGraph: true, in: self.context)
             }
             try self.context.save()
         }
@@ -104,7 +105,8 @@ public actor ContactsRepository {
             try await MainActor.run {
                 try self.lifetime?.check()
                 for dto in requests.items {
-                    Self.upsertRequest(dto, in: self.context)
+                    let existing = try? EventApplier.fetchFriendRequest(id: dto.id, in: self.context)
+                    EventApplier.applyFriendRequest(dto, existing: existing, in: self.context)
                 }
                 try self.context.save()
             }
@@ -119,7 +121,8 @@ public actor ContactsRepository {
             try await MainActor.run {
                 try self.lifetime?.check()
                 for dto in relationships.items {
-                    Self.upsertRelationship(dto, in: self.context)
+                    let existing = try? EventApplier.fetchRelationship(id: dto.id, in: self.context)
+                    EventApplier.applyRelationship(dto, existing: existing, in: self.context)
                 }
                 try self.context.save()
             }
@@ -192,83 +195,6 @@ public actor ContactsRepository {
             body: Body(privateRemark: remark),
             as: Response.self,
         )
-    }
-
-    // MARK: Upserts
-
-    @MainActor
-    private static func upsertActor(_ dto: RemoteActorDTO, in context: ModelContext) {
-        let existing = try? context.fetch(
-            FetchDescriptor<CachedActor>(predicate: #Predicate { $0.id == dto.id }),
-        ).first
-        if let existing {
-            if !dto.socialGraphId.isEmpty {
-                existing.socialGraphId = dto.socialGraphId
-            }
-            existing.type = dto.type
-            existing.publicName = dto.publicName
-            existing.avatarAssetId = dto.avatarAssetId
-            existing.templateId = dto.templateId
-            existing.status = dto.status
-            existing.updatedAt = Date()
-        } else {
-            context.insert(
-                CachedActor(
-                    id: dto.id,
-                    socialGraphId: dto.socialGraphId,
-                    type: dto.type,
-                    publicName: dto.publicName,
-                    avatarAssetId: dto.avatarAssetId,
-                    templateId: dto.templateId,
-                    status: dto.status,
-                    updatedAt: Date(),
-                ),
-            )
-        }
-    }
-
-    @MainActor
-    private static func upsertRequest(_ dto: RemoteFriendRequestDTO, in context: ModelContext) {
-        let existing = try? context.fetch(
-            FetchDescriptor<CachedFriendRequest>(predicate: #Predicate { $0.id == dto.id }),
-        ).first
-        if let existing {
-            existing.status = dto.status
-            existing.note = dto.note
-        } else {
-            context.insert(
-                CachedFriendRequest(
-                    id: dto.id,
-                    senderActorId: dto.senderActorId,
-                    recipientActorId: dto.recipientActorId,
-                    status: dto.status,
-                    note: dto.note,
-                    createdAt: dto.createdAt,
-                ),
-            )
-        }
-    }
-
-    @MainActor
-    private static func upsertRelationship(_ dto: RemoteRelationshipDTO, in context: ModelContext) {
-        let existing = try? context.fetch(
-            FetchDescriptor<CachedRelationship>(predicate: #Predicate { $0.id == dto.id }),
-        ).first
-        if let existing {
-            existing.state = dto.state
-            existing.updatedAt = dto.updatedAt
-        } else {
-            context.insert(
-                CachedRelationship(
-                    id: dto.id,
-                    actorAId: dto.actorAId,
-                    actorBId: dto.actorBId,
-                    state: dto.state,
-                    createdAt: dto.createdAt,
-                    updatedAt: dto.updatedAt,
-                ),
-            )
-        }
     }
 
     private struct ActorListResponse: Codable, Sendable {

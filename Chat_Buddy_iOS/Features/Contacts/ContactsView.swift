@@ -246,6 +246,18 @@ public struct ContactsView: View {
 
 // MARK: - Rows
 
+private struct ContactAvatar: View {
+    let name: String
+
+    var body: some View {
+        Circle()
+            .fill(.quaternary)
+            .frame(width: 40, height: 40)
+            .overlay(Text(String(name.prefix(1))).font(.headline).foregroundStyle(.secondary))
+            .accessibilityHidden(true)
+    }
+}
+
 private struct RequestRow: View {
     let entry: ContactsProjection.Entry
     let isInbound: Bool
@@ -254,7 +266,7 @@ private struct RequestRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            avatar
+            ContactAvatar(name: entry.actorName)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.actorName).font(.headline)
                 if let note = entry.note, !note.isEmpty {
@@ -273,14 +285,6 @@ private struct RequestRow: View {
         }
         .accessibilityElement(children: .combine)
     }
-
-    private var avatar: some View {
-        Circle()
-            .fill(.quaternary)
-            .frame(width: 40, height: 40)
-            .overlay(Text(String(entry.actorName.prefix(1))).font(.headline).foregroundStyle(.secondary))
-            .accessibilityHidden(true)
-    }
 }
 
 private struct OutboundRow: View {
@@ -289,7 +293,7 @@ private struct OutboundRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            avatar
+            ContactAvatar(name: entry.actorName)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.actorName).font(.headline)
                 // AI decisions arrive asynchronously — waiting state only.
@@ -304,14 +308,6 @@ private struct OutboundRow: View {
         }
         .accessibilityElement(children: .combine)
     }
-
-    private var avatar: some View {
-        Circle()
-            .fill(.quaternary)
-            .frame(width: 40, height: 40)
-            .overlay(Text(String(entry.actorName.prefix(1))).font(.headline).foregroundStyle(.secondary))
-            .accessibilityHidden(true)
-    }
 }
 
 private struct ContactRow: View {
@@ -322,7 +318,7 @@ private struct ContactRow: View {
     var body: some View {
         Button(action: onManage) {
             HStack(spacing: 12) {
-                avatar
+                ContactAvatar(name: entry.actorName)
                 Text(entry.actorName).font(.headline).foregroundStyle(.primary)
                 Spacer()
                 Image(systemName: "chevron.right")
@@ -333,14 +329,6 @@ private struct ContactRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityHint(loc.t("cloud_contacts_manage_hint"))
     }
-
-    private var avatar: some View {
-        Circle()
-            .fill(.quaternary)
-            .frame(width: 40, height: 40)
-            .overlay(Text(String(entry.actorName.prefix(1))).font(.headline).foregroundStyle(.secondary))
-            .accessibilityHidden(true)
-    }
 }
 
 private struct DeclinedRow: View {
@@ -349,7 +337,7 @@ private struct DeclinedRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            avatar
+            ContactAvatar(name: entry.actorName)
             Text(entry.actorName).font(.headline).foregroundStyle(.secondary)
             Spacer()
             Text(loc.t("cloud_contacts_declined_badge"))
@@ -357,14 +345,6 @@ private struct DeclinedRow: View {
                 .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
-    }
-
-    private var avatar: some View {
-        Circle()
-            .fill(.quaternary)
-            .frame(width: 40, height: 40)
-            .overlay(Text(String(entry.actorName.prefix(1))).font(.headline).foregroundStyle(.secondary))
-            .accessibilityHidden(true)
     }
 }
 
@@ -375,7 +355,7 @@ private struct BlockedRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            avatar
+            ContactAvatar(name: entry.actorName)
             Text(entry.actorName).font(.headline).foregroundStyle(.secondary)
             Spacer()
             Button(loc.t("cloud_contacts_unblock"), action: onUnblock)
@@ -383,14 +363,6 @@ private struct BlockedRow: View {
                 .controlSize(.small)
         }
         .accessibilityElement(children: .combine)
-    }
-
-    private var avatar: some View {
-        Circle()
-            .fill(.quaternary)
-            .frame(width: 40, height: 40)
-            .overlay(Text(String(entry.actorName.prefix(1))).font(.headline).foregroundStyle(.secondary))
-            .accessibilityHidden(true)
     }
 }
 

@@ -30,26 +30,7 @@ This file provides guidance to coding agents (Codex, Claude Code, Antigravity) w
 
 ## Build & Run
 
-```bash
-# Build for simulator (no terminal deploy; open in Xcode)
-xcodebuild -project Chat_Buddy_iOS.xcodeproj \
-  -scheme Chat_Buddy_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  build
-
-# Run tests
-xcodebuild -project Chat_Buddy_iOS.xcodeproj \
-  -scheme Chat_Buddy_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  test
-
-# Open in Xcode
-open Chat_Buddy_iOS.xcodeproj
-```
-
-Available simulator: **iPhone 17 Pro** (iOS 26.2)
-
----
+Use the [simulator commands](DEVELOPMENT.md#simulator-commands) for the current build and test procedure. To open the project in Xcode, run `open Chat_Buddy_iOS.xcodeproj`.
 
 ## Architecture
 

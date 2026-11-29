@@ -616,15 +616,7 @@ public actor ConversationRepository {
             replyToMessageId: replyToMessageId,
         )
         let body = try JSONEncoder().encode(payload)
-        guard let accountId = await accountIdProvider() else {
-            throw APIError(
-                code: .unauthorized,
-                message: "missing account id",
-                status: 401,
-                requestId: nil,
-                details: nil,
-            )
-        }
+        let accountId = try await requiredAccountId()
         try await MainActor.run {
             try self.lifetime?.check()
             try self.outbox.enqueue(
@@ -651,19 +643,7 @@ public actor ConversationRepository {
             content: content,
             replyToMessageId: replyToMessageId,
         )
-        guard let accountId = await accountIdProvider() else {
-            throw APIError(
-                code: .unauthorized,
-                message: "missing account id",
-                status: 401,
-                requestId: nil,
-                details: nil,
-            )
-        }
-        return try await flushOne(
-            accountId: accountId,
-            idempotencyKey: idempotencyKey,
-        )
+        return try await flushOne(idempotencyKey: idempotencyKey)
     }
 
     public func flushOutbox() async throws -> [SendResult] {
@@ -693,6 +673,11 @@ public actor ConversationRepository {
 
     /// Flush one pending outbox mutation by idempotency key (retry path).
     public func flushOne(idempotencyKey: String) async throws -> SendResult {
+        let accountId = try await requiredAccountId()
+        return try await flushOne(accountId: accountId, idempotencyKey: idempotencyKey)
+    }
+
+    private func requiredAccountId() async throws -> String {
         guard let accountId = await accountIdProvider() else {
             throw APIError(
                 code: .unauthorized,
@@ -702,7 +687,7 @@ public actor ConversationRepository {
                 details: nil,
             )
         }
-        return try await flushOne(accountId: accountId, idempotencyKey: idempotencyKey)
+        return accountId
     }
 
     private func flushOne(accountId: String, idempotencyKey: String) async throws -> SendResult {

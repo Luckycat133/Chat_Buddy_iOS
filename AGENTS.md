@@ -9,13 +9,7 @@
 
 ## 构建与测试命令
 
-```bash
-xcodebuild -project Chat_Buddy_iOS.xcodeproj -scheme Chat_Buddy_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
-
-xcodebuild -project Chat_Buddy_iOS.xcodeproj -scheme Chat_Buddy_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
-```
+按 [Simulator commands](docs/DEVELOPMENT.md#simulator-commands) 选择本机已安装的模拟器。CI 的单元测试目标与 Keychain 签名参数见同节。
 
 ## iOS 26 / SwiftUI 高危踩坑警告（附原因）
 

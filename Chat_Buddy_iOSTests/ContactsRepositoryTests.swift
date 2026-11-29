@@ -52,6 +52,14 @@ final class ContactsRepositoryTests: XCTestCase {
         ).first
         XCTAssertEqual(actor?.publicName, "Mira")
         XCTAssertEqual(actor?.type, "character")
+
+        // Subsequent contact-list responses can omit a graph known from delta sync.
+        let cachedActor = try XCTUnwrap(actor)
+        cachedActor.socialGraphId = "from-delta"
+        try context.save()
+        try await repository.refresh(myActorId: "me")
+        XCTAssertEqual(cachedActor.socialGraphId, "from-delta")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<CachedActor>()), 1)
     }
 }
 

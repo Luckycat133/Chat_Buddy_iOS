@@ -49,19 +49,7 @@ Pull requests are also built and unit-tested on GitHub Actions using the macOS 2
 
 ### Terminal Build & Test
 
-```bash
-# Build
-xcodebuild -project Chat_Buddy_iOS.xcodeproj \
-  -scheme Chat_Buddy_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  build
-
-# Test
-xcodebuild -project Chat_Buddy_iOS.xcodeproj \
-  -scheme Chat_Buddy_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  test
-```
+Use the [simulator build and test commands](docs/DEVELOPMENT.md#simulator-commands) to select an installed device and run the project locally.
 
 ## 📚 Documentation
 
