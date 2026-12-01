@@ -33,7 +33,14 @@ public nonisolated final class RealtimeSequencer: @unchecked Sendable {
     private var seen: Set<String> = []
     private var ring: [String] = []
     private let capacity: Int
-    public private(set) var lastEventId: String?
+    private var newestEventId: String?
+    private var nextEviction = 0
+
+    public var lastEventId: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return newestEventId
+    }
 
     public init(capacity: Int = 512) {
         self.capacity = max(1, capacity)
@@ -42,21 +49,23 @@ public nonisolated final class RealtimeSequencer: @unchecked Sendable {
     public func admit(_ eventId: String) -> Verdict {
         lock.lock()
         defer { lock.unlock() }
-        if seen.contains(eventId) {
+        if seen.contains(eventId) || eventId == newestEventId {
             return .duplicate
         }
-        if let last = lastEventId, eventId < last {
+        if let last = newestEventId, eventId < last {
             // Strictly older than the newest applied event. Equal ids are
             // caught by the seen-set above.
             return .stale
         }
         seen.insert(eventId)
-        ring.append(eventId)
-        if ring.count > capacity, let evicted = ring.first {
-            ring.removeFirst()
-            seen.remove(evicted)
+        if ring.count == capacity {
+            seen.remove(ring[nextEviction])
+            ring[nextEviction] = eventId
+            nextEviction = (nextEviction + 1) % capacity
+        } else {
+            ring.append(eventId)
         }
-        lastEventId = eventId
+        newestEventId = eventId
         return .deliver
     }
 
@@ -65,7 +74,7 @@ public nonisolated final class RealtimeSequencer: @unchecked Sendable {
     public func seed(lastEventId: String) {
         lock.lock()
         defer { lock.unlock() }
-        guard self.lastEventId == nil || lastEventId > self.lastEventId! else { return }
-        self.lastEventId = lastEventId
+        guard newestEventId == nil || lastEventId > newestEventId! else { return }
+        newestEventId = lastEventId
     }
 }

@@ -68,3 +68,5 @@ You are completely free to use, modify, distribute, or incorporate this code int
 ---
 
 *This application pushes the boundaries of localized AI chat architectures into full native device orchestration, delivering a deeply personal virtual companionship platform.*
+
+Maintenance 0.11.8 tightens realtime replay suppression and bounds event-history eviction to constant time.

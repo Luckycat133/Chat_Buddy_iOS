@@ -4,20 +4,20 @@ import XCTest
 /// RealtimeSequencer: no event may be applied twice (IOS_IMPLEMENTATION §9).
 final class RealtimeSequencerTests: XCTestCase {
     func testNewEventsAreDelivered() {
-        var seq = RealtimeSequencer()
+        let seq = RealtimeSequencer()
         XCTAssertEqual(seq.admit("evt-2"), .deliver)
         XCTAssertEqual(seq.admit("evt-3"), .deliver)
         XCTAssertEqual(seq.lastEventId, "evt-3")
     }
 
     func testDuplicateEventIsDropped() {
-        var seq = RealtimeSequencer()
+        let seq = RealtimeSequencer()
         XCTAssertEqual(seq.admit("evt-1"), .deliver)
         XCTAssertEqual(seq.admit("evt-1"), .duplicate)
     }
 
     func testStaleReplayIsDropped() {
-        var seq = RealtimeSequencer()
+        let seq = RealtimeSequencer()
         XCTAssertEqual(seq.admit("evt-5"), .deliver)
         // Server replays an older event after resume — must not re-apply.
         XCTAssertEqual(seq.admit("evt-4"), .stale)
@@ -25,7 +25,7 @@ final class RealtimeSequencerTests: XCTestCase {
     }
 
     func testBoundedSeenSetEvictsOldest() {
-        var seq = RealtimeSequencer(capacity: 2)
+        let seq = RealtimeSequencer(capacity: 2)
         XCTAssertEqual(seq.admit("a"), .deliver)
         XCTAssertEqual(seq.admit("b"), .deliver)
         XCTAssertEqual(seq.admit("c"), .deliver)
@@ -36,16 +36,35 @@ final class RealtimeSequencerTests: XCTestCase {
     }
 
     func testSeedSetsResumeBaseline() {
-        var seq = RealtimeSequencer()
+        let seq = RealtimeSequencer()
         seq.seed(lastEventId: "evt-42")
         XCTAssertEqual(seq.admit("evt-41"), .stale)
         XCTAssertEqual(seq.admit("evt-43"), .deliver)
     }
 
     func testSeedKeepsNewerExistingBaseline() {
-        var seq = RealtimeSequencer()
+        let seq = RealtimeSequencer()
         XCTAssertEqual(seq.admit("evt-99"), .deliver)
         seq.seed(lastEventId: "evt-10")
         XCTAssertEqual(seq.lastEventId, "evt-99")
     }
+    func testSeededEventCannotBeDeliveredAgain() {
+        let seq = RealtimeSequencer(capacity: 1)
+        seq.seed(lastEventId: "b")
+        XCTAssertEqual(seq.admit("b"), .duplicate)
+        XCTAssertEqual(seq.admit("c"), .deliver)
+        XCTAssertEqual(seq.admit("c"), .duplicate)
+        XCTAssertEqual(seq.admit("b"), .stale)
+    }
+
+    func testRingWrapRetainsOnlyRecentEvents() {
+        let seq = RealtimeSequencer(capacity: 2)
+        for id in ["a", "b", "c", "d", "e"] {
+            XCTAssertEqual(seq.admit(id), .deliver)
+        }
+        XCTAssertEqual(seq.admit("c"), .stale)
+        XCTAssertEqual(seq.admit("d"), .duplicate)
+        XCTAssertEqual(seq.admit("e"), .duplicate)
+    }
+
 }

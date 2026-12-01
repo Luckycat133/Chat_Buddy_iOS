@@ -9,6 +9,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.11.8] - 2026-12-02
+
+- Keep reads of the realtime resume cursor under the same lock as writes, reject replay of the seeded cursor itself, and use constant-time circular eviction for the bounded recent-event set.
+
 ---
 
 ## [0.11.7] - 2026-11-28
