@@ -1,6 +1,17 @@
 import Foundation
 import os
 
+// Keep transport and timing injectable so reconnect races can be exercised
+// without a server, real credentials, or wall-clock heartbeat delays.
+nonisolated protocol RealtimeSocket: AnyObject, Sendable {
+    func resume()
+    func cancel(with closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?)
+    func receive() async throws -> URLSessionWebSocketTask.Message
+    func sendPing(pongReceiveHandler: @escaping @Sendable (Error?) -> Void)
+}
+
+extension URLSessionWebSocketTask: RealtimeSocket {}
+
 /// Authenticated WebSocket client for the cloud realtime channel.
 ///
 /// Per DOMAIN_ARCHITECTURE §12 + skill §"Realtime client":
@@ -29,7 +40,10 @@ public actor RealtimeClient {
     }
 
     private let environment: AppEnvironment
-    private let session: AuthSession
+    private let accessToken: @Sendable () async -> String?
+    private let makeSocket: @Sendable (URLRequest) -> any RealtimeSocket
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
+    private var generation: UInt64 = 0
     private var eventHandler: @Sendable (RealtimeEvent) async -> Void
     private var syncTrigger: @Sendable () async -> Void
     private let logger = CloudLogger.realtime
@@ -37,7 +51,7 @@ public actor RealtimeClient {
     /// Bounded dedup + ordering control per §9 — no event is applied twice.
     private var sequencer = RealtimeSequencer()
 
-    private var task: URLSessionWebSocketTask?
+    private var task: (any RealtimeSocket)?
     private var backoff: TimeInterval = 0.5
     private let maxBackoff: TimeInterval = 30
     private var stateValue: State = .idle
@@ -54,8 +68,28 @@ public actor RealtimeClient {
         onEvent: @escaping @Sendable (RealtimeEvent) async -> Void,
         onGap: @escaping @Sendable () async -> Void,
     ) {
+        self.init(
+            environment: environment,
+            accessToken: { await session.currentAccessToken() },
+            makeSocket: { URLSession.shared.webSocketTask(with: $0) },
+            sleep: { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
+            onEvent: onEvent,
+            onGap: onGap,
+        )
+    }
+
+    init(
+        environment: AppEnvironment,
+        accessToken: @escaping @Sendable () async -> String?,
+        makeSocket: @escaping @Sendable (URLRequest) -> any RealtimeSocket,
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void,
+        onEvent: @escaping @Sendable (RealtimeEvent) async -> Void,
+        onGap: @escaping @Sendable () async -> Void,
+    ) {
         self.environment = environment
-        self.session = session
+        self.accessToken = accessToken
+        self.makeSocket = makeSocket
+        self.sleep = sleep
         self.eventHandler = onEvent
         self.syncTrigger = onGap
     }
@@ -74,13 +108,15 @@ public actor RealtimeClient {
 
     /// Open the WebSocket. Caller invokes again on app foreground.
     public func connect() async {
-        guard !explicitPause else { return }
-        guard let token = await session.currentAccessToken() else {
+        guard !explicitPause, !Task.isCancelled, task == nil else { return }
+        let requestedGeneration = generation
+        let token = await accessToken()
+        guard generation == requestedGeneration, !explicitPause, !Task.isCancelled, task == nil else { return }
+        guard let token else {
             logger.notice("realtime connect skipped: no token")
             stateValue = .idle
             return
         }
-        guard !explicitPause, !Task.isCancelled, task == nil else { return }
         stateValue = .connecting
 
         var request = URLRequest(url: environment.realtimeURL)
@@ -89,16 +125,17 @@ public actor RealtimeClient {
         if let last = sequencer.lastEventId {
             request.setValue(last, forHTTPHeaderField: "last-event-id")
         }
-        let socket = URLSession.shared.webSocketTask(with: request)
-        socket.resume()
+        let socket = makeSocket(request)
+        generation &+= 1
+        let connectionGeneration = generation
         task = socket
+        socket.resume()
         stateValue = .connected
-        backoff = 0.5
         continuation = Task { [weak self] in
-            await self?.receiveLoop()
+            await self?.receiveLoop(socket: socket, generation: connectionGeneration)
         }
         heartbeat = Task { [weak self] in
-            await self?.heartbeatLoop()
+            await self?.heartbeatLoop(socket: socket, generation: connectionGeneration)
         }
     }
 
@@ -120,6 +157,7 @@ public actor RealtimeClient {
     }
 
     private func closeConnection() {
+        generation &+= 1
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
         continuation?.cancel()
@@ -137,45 +175,41 @@ public actor RealtimeClient {
     /// Client-side heartbeat: sendPing on an interval. A failed ping means
     /// the connection is dead; cancel the socket so the receive loop's
     /// error path runs the bounded-backoff reconnect.
-    private func heartbeatLoop() async {
+    private func isCurrent(_ socket: any RealtimeSocket, generation: UInt64) -> Bool {
+        self.generation == generation && task === socket
+    }
+
+    private func heartbeatLoop(socket: any RealtimeSocket, generation: UInt64) async {
         while !Task.isCancelled {
             do {
-                try await Task.sleep(nanoseconds: UInt64(Self.heartbeatInterval * 1_000_000_000))
-            } catch {
-                return
-            }
-            guard let socket = task else { return }
-            await withCheckedContinuation { continuation in
-                socket.sendPing { [weak self] error in
-                    if error != nil {
-                        Task { await self?.handleDeadConnection() }
-                    }
-                    continuation.resume(returning: ())
+                try await sleep(Self.heartbeatInterval)
+                try Task.checkCancellation()
+            } catch { return }
+            guard isCurrent(socket, generation: generation) else { return }
+            let failed = await withCheckedContinuation { continuation in
+                socket.sendPing { error in
+                    continuation.resume(returning: error != nil)
                 }
+            }
+            guard isCurrent(socket, generation: generation), !Task.isCancelled else { return }
+            if failed {
+                logger.notice("realtime heartbeat failed; reconnecting")
+                // Cancel the socket, not the receiving Task: that Task owns
+                // the backoff and reconnect after receive reports the error.
+                socket.cancel(with: .goingAway, reason: nil)
+                return
             }
         }
     }
 
-    private func handleDeadConnection() async {
-        guard task != nil else { return }
-        logger.notice("realtime heartbeat failed; reconnecting")
-        task?.cancel(with: .goingAway, reason: nil)
-        task = nil
-        continuation?.cancel()
-        continuation = nil
-        heartbeat?.cancel()
-        heartbeat = nil
-        stateValue = .backoff
-        // The receive loop observes the cancelled socket and owns the
-        // bounded-backoff reconnect. Connecting here would bypass backoff
-        // and could race that loop into two live receive tasks.
-    }
-
-    private func receiveLoop() async {
-        guard let task = task else { return }
+    private func receiveLoop(socket: any RealtimeSocket, generation: UInt64) async {
         while !Task.isCancelled {
             do {
-                let message = try await task.receive()
+                let message = try await socket.receive()
+                guard isCurrent(socket, generation: generation), !Task.isCancelled else { return }
+                // A successful receive proves this connection is healthy.
+                // Creating a WebSocket task alone must not reset backoff.
+                backoff = 0.5
                 switch message {
                 case .data(let data):
                     await handle(data: data)
@@ -187,17 +221,21 @@ public actor RealtimeClient {
                     logger.notice("unknown websocket message case")
                 }
             } catch {
+                guard isCurrent(socket, generation: generation), !Task.isCancelled else { return }
                 logger.notice("realtime receive error: \(String(describing: error), privacy: .public)")
                 stateValue = .backoff
-                self.task = nil
+                task = nil
+                socket.cancel(with: .goingAway, reason: nil)
                 heartbeat?.cancel()
                 heartbeat = nil
                 let delay = min(backoff * 2, maxBackoff)
                 backoff = max(delay, 0.5)
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                if !explicitPause {
-                    await connect()
-                }
+                do {
+                    try await sleep(delay)
+                    try Task.checkCancellation()
+                } catch { return }
+                guard self.generation == generation, !explicitPause else { return }
+                await connect()
                 return
             }
         }
@@ -227,7 +265,7 @@ public actor RealtimeClient {
     }
 }
 
-private enum RealtimeEnvelope: Decodable {
+nonisolated private enum RealtimeEnvelope: Decodable {
     case event(RealtimeClient.RealtimeEvent)
     case gap
     case ping
@@ -257,39 +295,19 @@ private enum RealtimeEnvelope: Decodable {
 /// JSON value wrapper used by realtime payloads. The server publishes
 /// opaque JSON; the iOS client does not attempt to decode the contents
 /// unless a dedicated repository handles that channel.
-public struct AnyCodableJSON: Codable, Sendable, Equatable {
+public nonisolated struct AnyCodableJSON: Codable, Sendable, Equatable {
     public let raw: String
 
     public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            self.raw = "{}"
-            return
-        }
-        let rawData = try JSONSerialization.data(
-            withJSONObject: try Self.decodeValue(container: container),
-            options: [.sortedKeys],
-        )
-        self.raw = String(data: rawData, encoding: .utf8) ?? "{}"
+        let value = try AnyJSON(from: decoder)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        self.raw = String(decoding: try encoder.encode(value), as: UTF8.self)
     }
 
     public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(raw)
-    }
-
-    private static func decodeValue(container: SingleValueDecodingContainer) throws -> Any {
-        if let v = try? container.decode(Bool.self) { return v }
-        if let v = try? container.decode(Int.self) { return v }
-        if let v = try? container.decode(Double.self) { return v }
-        if let v = try? container.decode(String.self) { return v }
-        if let v = try? container.decode([AnyCodableJSON].self) {
-            return v.map(\.raw)
-        }
-        if let v = try? container.decode([String: AnyCodableJSON].self) {
-            return v.mapValues(\.raw)
-        }
-        return NSNull()
+        try JSONDecoder().decode(AnyJSON.self, from: Data(raw.utf8))
+            .encode(to: encoder)
     }
 }
 

@@ -12,6 +12,8 @@
 
 > 🤖 **LLM & AI Agent Reference**: Standardized specifications are available in [`llms.txt`](llms.txt) and [`llms-full.txt`](llms-full.txt) following [llmstxt.org](https://llmstxt.org) guidelines.
 
+Maintenance 0.11.9 preserves nested realtime JSON and reconnects safely after heartbeat failure.
+
 ## ✨ Key Features
 
 - 👯‍♂️ **Multi-Persona Group Chats**: Mix and match multiple AI personas in a single conversation. The engine natively routes messages and handles staggered, independent AI responses to simulate real human group dynamics.
@@ -69,4 +71,4 @@ You are completely free to use, modify, distribute, or incorporate this code int
 
 *This application pushes the boundaries of localized AI chat architectures into full native device orchestration, delivering a deeply personal virtual companionship platform.*
 
-Maintenance 0.11.8 tightens realtime replay suppression and bounds event-history eviction to constant time.
+Maintenance 0.11.9 tightens realtime replay suppression and bounds event-history eviction to constant time.

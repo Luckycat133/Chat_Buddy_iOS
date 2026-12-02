@@ -2,12 +2,9 @@ import Foundation
 
 /// Type-erased JSON value that encodes as *real* JSON.
 ///
-/// `AnyCodableJSON` (RealtimeClient.swift) stores its payload as a raw
-/// string and its `encode(to:)` writes that string as a JSON *string* —
-/// correct for opaque realtime payloads, but it double-encodes anything
-/// put into a structured request body. Use `AnyJSON` when the server
-/// must receive an actual JSON object/array/scalar.
-public enum AnyJSON: Codable, Sendable, Equatable, Hashable {
+/// Shared by structured request bodies, realtime payloads and sync row
+/// payloads so all three paths preserve nested JSON values consistently.
+public nonisolated enum AnyJSON: Codable, Sendable, Equatable, Hashable {
     case null
     case bool(Bool)
     case number(Double)

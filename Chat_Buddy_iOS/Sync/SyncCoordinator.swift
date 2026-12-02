@@ -161,7 +161,7 @@ public struct ServerPayload: Codable, Sendable, Equatable {
     public let data: Data
 
     public init(from decoder: Decoder) throws {
-        let raw = try JSONValue(from: decoder)
+        let raw = try AnyJSON(from: decoder)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         self.data = try encoder.encode(raw)
@@ -172,45 +172,7 @@ public struct ServerPayload: Codable, Sendable, Equatable {
     }
 
     public func encode(to encoder: Encoder) throws {
-        try JSONDecoder().decode(JSONValue.self, from: data)
+        try JSONDecoder().decode(AnyJSON.self, from: data)
             .encode(to: encoder)
-    }
-}
-
-enum JSONValue: Codable {
-    case object([String: JSONValue])
-    case array([JSONValue])
-    case string(String)
-    case number(Double)
-    case bool(Bool)
-    case null
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if c.decodeNil() { self = .null; return }
-        if let v = try? c.decode(Bool.self) { self = .bool(v); return }
-        if let v = try? c.decode(Double.self) { self = .number(v); return }
-        if let v = try? c.decode(String.self) { self = .string(v); return }
-        if let v = try? c.decode([JSONValue].self) { self = .array(v); return }
-        if let v = try? c.decode([String: JSONValue].self) { self = .object(v); return }
-        throw DecodingError.dataCorruptedError(in: c, debugDescription: "unknown JSON value")
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        switch self {
-        case .object(let v):
-            try c.encode(v)
-        case .array(let v):
-            try c.encode(v)
-        case .string(let v):
-            try c.encode(v)
-        case .number(let v):
-            try c.encode(v)
-        case .bool(let v):
-            try c.encode(v)
-        case .null:
-            try c.encodeNil()
-        }
     }
 }
