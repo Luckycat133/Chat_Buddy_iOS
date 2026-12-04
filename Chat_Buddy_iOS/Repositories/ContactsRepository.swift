@@ -22,60 +22,68 @@ public actor ContactsRepository {
 
     public func cachedProjection(myActorId: String) async -> ContactsProjection {
         await MainActor.run { () -> ContactsProjection in
-            guard self.lifetime?.isActive != false else {
-                return ContactsClassifier.project(
+            self.lifetime.readIfActive(
+                in: self.context,
+                fallback: ContactsClassifier.project(
                     requests: [], relationships: [], actors: [:], myActorId: myActorId, conversations: [],
+                ),
+            ) { context in
+                let requests = (try? context.fetch(FetchDescriptor<CachedFriendRequest>())) ?? []
+                let relationships = (try? context.fetch(FetchDescriptor<CachedRelationship>())) ?? []
+                let actors = (try? context.fetch(FetchDescriptor<CachedActor>())) ?? []
+                let conversations = (try? context.fetch(FetchDescriptor<CachedConversation>())) ?? []
+                let members = (try? context.fetch(FetchDescriptor<CachedConversationMember>())) ?? []
+
+                let actorBriefs = Dictionary(
+                    uniqueKeysWithValues: actors.map {
+                        (
+                            $0.id,
+                            ActorBrief(
+                                publicName: $0.publicName,
+                                isCharacter: RemoteActorType(serverValue: $0.type).isCharacter,
+                            ),
+                        )
+                    },
+                )
+                let memberCounts = Dictionary(
+                    grouping: members.filter { $0.status == "active" },
+                    by: { $0.conversationId },
+                ).mapValues(\.count)
+
+                return ContactsClassifier.project(
+                    requests: requests.map {
+                        CachedFriendRequestSnapshot(
+                            id: $0.id,
+                            senderActorId: $0.senderActorId,
+                            recipientActorId: $0.recipientActorId,
+                            status: $0.status,
+                            note: $0.note,
+                            decidedAt: nil,
+                        )
+                    },
+                    relationships: relationships.map {
+                        CachedRelationshipSnapshot(
+                            id: $0.id,
+                            actorAId: $0.actorAId,
+                            actorBId: $0.actorBId,
+                            state: $0.state,
+                            updatedAt: $0.updatedAt,
+                        )
+                    },
+                    actors: actorBriefs,
+                    myActorId: myActorId,
+                    conversations: conversations.map {
+                        CachedConversationSnapshot(
+                            id: $0.id,
+                            type: $0.type,
+                            publicName: $0.publicName,
+                            status: $0.status,
+                            memberCount: memberCounts[$0.id] ?? 0,
+                            deletedAt: nil,
+                        )
+                    },
                 )
             }
-            let requests = (try? self.context.fetch(FetchDescriptor<CachedFriendRequest>())) ?? []
-            let relationships = (try? self.context.fetch(FetchDescriptor<CachedRelationship>())) ?? []
-            let actors = (try? self.context.fetch(FetchDescriptor<CachedActor>())) ?? []
-            let conversations = (try? self.context.fetch(FetchDescriptor<CachedConversation>())) ?? []
-            let members = (try? self.context.fetch(FetchDescriptor<CachedConversationMember>())) ?? []
-
-            let actorBriefs = Dictionary(
-                uniqueKeysWithValues: actors.map {
-                    ($0.id, ActorBrief(publicName: $0.publicName, isCharacter: $0.type == "character"))
-                },
-            )
-            let memberCounts = Dictionary(
-                grouping: members.filter { $0.status == "active" },
-                by: { $0.conversationId },
-            ).mapValues(\.count)
-
-            return ContactsClassifier.project(
-                requests: requests.map {
-                    CachedFriendRequestSnapshot(
-                        id: $0.id,
-                        senderActorId: $0.senderActorId,
-                        recipientActorId: $0.recipientActorId,
-                        status: $0.status,
-                        note: $0.note,
-                        decidedAt: nil,
-                    )
-                },
-                relationships: relationships.map {
-                    CachedRelationshipSnapshot(
-                        id: $0.id,
-                        actorAId: $0.actorAId,
-                        actorBId: $0.actorBId,
-                        state: $0.state,
-                        updatedAt: $0.updatedAt,
-                    )
-                },
-                actors: actorBriefs,
-                myActorId: myActorId,
-                conversations: conversations.map {
-                    CachedConversationSnapshot(
-                        id: $0.id,
-                        type: $0.type,
-                        publicName: $0.publicName,
-                        status: $0.status,
-                        memberCount: memberCounts[$0.id] ?? 0,
-                        deletedAt: nil,
-                    )
-                },
-            )
         }
     }
 
@@ -88,12 +96,13 @@ public actor ContactsRepository {
         // do not prevent the other surfaces from merging.
         let actors = try await http.get(Endpoints.actors, as: ActorListResponse.self)
         try await MainActor.run {
-            try self.lifetime?.check()
-            for dto in actors.items {
-                let existing = try? EventApplier.fetchActor(id: dto.id, in: self.context)
-                EventApplier.applyActor(dto, existing: existing, preserveMissingGraph: true, in: self.context)
+            try self.lifetime.performChecked(in: self.context) { context in
+                for dto in actors.items {
+                    let existing = try? EventApplier.fetchActor(id: dto.id, in: context)
+                    EventApplier.applyActor(dto, existing: existing, preserveMissingGraph: true, in: context)
+                }
+                try context.save()
             }
-            try self.context.save()
         }
 
         var firstError: Error?
@@ -103,12 +112,13 @@ public actor ContactsRepository {
                 as: FriendRequestListResponse.self,
             )
             try await MainActor.run {
-                try self.lifetime?.check()
-                for dto in requests.items {
-                    let existing = try? EventApplier.fetchFriendRequest(id: dto.id, in: self.context)
-                    EventApplier.applyFriendRequest(dto, existing: existing, in: self.context)
+                try self.lifetime.performChecked(in: self.context) { context in
+                    for dto in requests.items {
+                        let existing = try? EventApplier.fetchFriendRequest(id: dto.id, in: context)
+                        EventApplier.applyFriendRequest(dto, existing: existing, in: context)
+                    }
+                    try context.save()
                 }
-                try self.context.save()
             }
         } catch {
             firstError = error
@@ -119,12 +129,13 @@ public actor ContactsRepository {
                 as: RelationshipListResponse.self,
             )
             try await MainActor.run {
-                try self.lifetime?.check()
-                for dto in relationships.items {
-                    let existing = try? EventApplier.fetchRelationship(id: dto.id, in: self.context)
-                    EventApplier.applyRelationship(dto, existing: existing, in: self.context)
+                try self.lifetime.performChecked(in: self.context) { context in
+                    for dto in relationships.items {
+                        let existing = try? EventApplier.fetchRelationship(id: dto.id, in: context)
+                        EventApplier.applyRelationship(dto, existing: existing, in: context)
+                    }
+                    try context.save()
                 }
-                try self.context.save()
             }
         } catch {
             firstError = firstError ?? error
@@ -190,7 +201,7 @@ public actor ContactsRepository {
         struct Body: Codable, Sendable { let privateRemark: String }
         struct Response: Codable, Sendable { let id: String }
         _ = try await http.send(
-            APIEndpoint(path: "/v1/relationships/\(relationshipId)/preference"),
+            Endpoints.relationshipPreference(id: relationshipId),
             method: "PATCH",
             body: Body(privateRemark: remark),
             as: Response.self,

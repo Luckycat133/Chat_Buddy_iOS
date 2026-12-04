@@ -81,12 +81,16 @@ public actor SyncCoordinator {
     }
 
     private func cursor(for accountId: String) async -> String? {
-        await MainActor.run { cursorStore.readCursor(accountId: accountId) }
+        await MainActor.run {
+            lifetime.readIfActive(in: context, fallback: nil) { _ in
+                cursorStore.readCursor(accountId: accountId)
+            }
+        }
     }
 
     private func writeCursor(accountId: String, cursor: String) async {
         await MainActor.run {
-            guard lifetime?.isActive != false else { return }
+            guard lifetime.isScopeActive else { return }
             cursorStore.writeCursor(accountId: accountId, cursor: cursor)
         }
     }
@@ -96,15 +100,18 @@ public actor SyncCoordinator {
         // ConflictResolver can protect optimistic work and reconcile
         // rows the server already accepted (§10).
         let pendingKeys = await MainActor.run { () -> Set<String> in
-            Set(outbox.loadUnsettled(accountId: accountId).map(\.idempotencyKey))
+            lifetime.readIfActive(in: context, fallback: []) { _ in
+                Set(outbox.loadUnsettled(accountId: accountId).map(\.idempotencyKey))
+            }
         }
         let result = try await MainActor.run {
-            try lifetime?.check()
-            return try EventApplier.apply(
-                envelope: envelope,
-                in: context,
-                pendingIdempotencyKeys: pendingKeys,
-            )
+            try lifetime.performChecked(in: context) { context in
+                try EventApplier.apply(
+                    envelope: envelope,
+                    in: context,
+                    pendingIdempotencyKeys: pendingKeys,
+                )
+            }
         }
         await reconcileOutbox(result.reconciledIdempotencyKeys, accountId: accountId)
         await writeCursor(accountId: accountId, cursor: envelope.cursor)
@@ -119,7 +126,7 @@ public actor SyncCoordinator {
     private func reconcileOutbox(_ keys: Set<String>, accountId: String) async {
         guard !keys.isEmpty else { return }
         await MainActor.run {
-            guard lifetime?.isActive != false else { return }
+            guard lifetime.isScopeActive else { return }
             let pending = outbox.loadUnsettled(accountId: accountId)
             for entry in pending where keys.contains(entry.idempotencyKey) {
                 outbox.markAccepted(id: entry.id)
@@ -132,7 +139,7 @@ public actor SyncCoordinator {
 
 /// One ordered upsert: `table` names the row family, `id` the server row
 /// identity, `payload` the raw JSON row (contract `sync.ts`).
-public struct SyncUpsert: Sendable, Codable, Equatable {
+public nonisolated struct SyncUpsert: Sendable, Codable, Equatable {
     public let table: String
     public let id: String
     public let payload: ServerPayload
@@ -144,7 +151,7 @@ public struct SyncUpsert: Sendable, Codable, Equatable {
     }
 }
 
-public struct SyncTombstone: Sendable, Codable, Equatable {
+public nonisolated struct SyncTombstone: Sendable, Codable, Equatable {
     public let table: String
     public let id: String
     public let deletedAt: Date
@@ -157,14 +164,11 @@ public struct SyncTombstone: Sendable, Codable, Equatable {
 }
 
 /// Wrapper around the server-side JSON payload for a sync upsert.
-public struct ServerPayload: Codable, Sendable, Equatable {
+public nonisolated struct ServerPayload: Codable, Sendable, Equatable {
     public let data: Data
 
     public init(from decoder: Decoder) throws {
-        let raw = try AnyJSON(from: decoder)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        self.data = try encoder.encode(raw)
+        self.data = try AnyJSON(from: decoder).canonicalJSONData()
     }
 
     public init(data: Data) {

@@ -36,6 +36,8 @@ public struct APIEndpoint: Sendable {
 public enum Endpoints {
     // MARK: Auth
 
+    public static let appleSignIn = APIEndpoint(path: "/v1/auth/apple", requiresAuth: false)
+
     public static func devSignIn(displayName: String) -> APIEndpoint {
         APIEndpoint(
             path: "/v1/auth/dev-signin",
@@ -84,6 +86,10 @@ public enum Endpoints {
         APIEndpoint(path: "/v1/relationships/\(id)/decision")
     }
 
+    public static func relationshipPreference(id: String) -> APIEndpoint {
+        APIEndpoint(path: "/v1/relationships/\(id)/preference")
+    }
+
     // MARK: Conversations
 
     public static let conversations = APIEndpoint(path: "/v1/conversations")
@@ -92,6 +98,9 @@ public enum Endpoints {
     }
     public static func conversation(id: String) -> APIEndpoint {
         APIEndpoint(path: "/v1/conversations/\(id)")
+    }
+    public static func groupInvitations(conversationId: String) -> APIEndpoint {
+        APIEndpoint(path: "/v1/conversations/\(conversationId)/invitations")
     }
     public static func closeBurst(conversationId: String) -> APIEndpoint {
         APIEndpoint(path: "/v1/conversations/\(conversationId)/bursts/close")
@@ -110,6 +119,16 @@ public enum Endpoints {
             path: "/v1/conversations/\(conversationId)/messages",
             idempotencyKey: idempotencyKey,
         )
+    }
+
+    /// Extract `{conversationId}` from `/v1/conversations/{conversationId}/messages`.
+    public nonisolated static func conversationId(fromMessagePath path: String) -> String {
+        let parts = path.split(separator: "/")
+        guard let idx = parts.firstIndex(of: "conversations"),
+              idx + 1 < parts.count else {
+            return ""
+        }
+        return String(parts[idx + 1])
     }
 
     // MARK: Friend requests

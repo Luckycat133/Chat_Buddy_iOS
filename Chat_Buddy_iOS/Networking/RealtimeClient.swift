@@ -299,10 +299,7 @@ public nonisolated struct AnyCodableJSON: Codable, Sendable, Equatable {
     public let raw: String
 
     public init(from decoder: Decoder) throws {
-        let value = try AnyJSON(from: decoder)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        self.raw = String(decoding: try encoder.encode(value), as: UTF8.self)
+        self.raw = try AnyJSON(from: decoder).canonicalJSONString()
     }
 
     public func encode(to encoder: Encoder) throws {

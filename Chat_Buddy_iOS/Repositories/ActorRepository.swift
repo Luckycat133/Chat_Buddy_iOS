@@ -25,20 +25,22 @@ public actor ActorRepository {
     public func listActors() async throws -> [CachedActor] {
         // Cache-first: render immediately, refresh in background.
         let cached = try await MainActor.run { () -> [CachedActor] in
-            try self.lifetime?.check()
-            return (try? self.context.fetch(FetchDescriptor<CachedActor>(
-                sortBy: [SortDescriptor(\.publicName)]
-            ))) ?? []
+            try self.lifetime.performChecked(in: self.context) { context in
+                (try? context.fetch(FetchDescriptor<CachedActor>(
+                    sortBy: [SortDescriptor(\.publicName)],
+                ))) ?? []
+            }
         }
         do {
             let remote = try await http.get(Endpoints.actors, as: ActorsListResponse.self)
             try await MainActor.run {
-                try self.lifetime?.check()
-                for dto in remote.items {
-                    let existing = try? EventApplier.fetchActor(id: dto.id, in: self.context)
-                    EventApplier.applyActor(dto, existing: existing, in: self.context)
+                try self.lifetime.performChecked(in: self.context) { context in
+                    for dto in remote.items {
+                        let existing = try? EventApplier.fetchActor(id: dto.id, in: context)
+                        EventApplier.applyActor(dto, existing: existing, in: context)
+                    }
+                    try? context.save()
                 }
-                try? self.context.save()
             }
         } catch let error as APIError where error.code == .unauthorized {
             // Auth lost mid-session; surface so AppState can re-route.
@@ -52,8 +54,9 @@ public actor ActorRepository {
 
     public func fetchActor(id: String) async throws -> CachedActor {
         let cached = try await MainActor.run { () -> CachedActor? in
-            try self.lifetime?.check()
-            return try? EventApplier.fetchActor(id: id, in: self.context)
+            try self.lifetime.performChecked(in: self.context) { context in
+                try? EventApplier.fetchActor(id: id, in: context)
+            }
         }
         if let actor = cached {
             // Refresh in background; return cache for snappy UI.
@@ -72,10 +75,11 @@ public actor ActorRepository {
             as: ActorDetailResponse.self,
         )
         try await MainActor.run {
-            try self.lifetime?.check()
-            let existing = try? EventApplier.fetchActor(id: dto.actor.id, in: self.context)
-            EventApplier.applyActor(dto.actor, existing: existing, in: self.context)
-            try? self.context.save()
+            try self.lifetime.performChecked(in: self.context) { context in
+                let existing = try? EventApplier.fetchActor(id: dto.actor.id, in: context)
+                EventApplier.applyActor(dto.actor, existing: existing, in: context)
+                try? context.save()
+            }
         }
         return CachedActor(remote: dto.actor)
     }

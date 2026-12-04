@@ -1,7 +1,6 @@
 import Combine
 import Foundation
 import SwiftUI
-import SwiftData
 import os
 
 /// Cloud-backed chat view model per skill §"Chat UI" + §"Make offline
@@ -23,13 +22,14 @@ public final class CloudChatViewModel: ObservableObject {
     public let conversationId: String
     private let initialMessageCursor: Int?
     public var isReadOnlyRestoreWindow: Bool { initialMessageCursor != nil }
-    private var messagePageSize: Int { initialMessageCursor == nil ? 50 : 200 }
-    private weak var boundApp: CloudAppState?
-    private var generation: UUID?
-    private var app: CloudAppState? {
-        guard let boundApp, boundApp.sessionGeneration == generation else { return nil }
-        return boundApp
+    private var messagePageSize: Int {
+        initialMessageCursor == nil
+            ? ConversationPageCursor.livePageLimit
+            : ConversationPageCursor.restorePageLimit
     }
+    private var sessionBinding = CloudSessionBinding()
+    private var app: CloudAppState? { sessionBinding.app }
+    private var restoreCursor: ConversationPageCursor?
     private let logger = CloudLogger.realtime
     /// Authoritative rows read from the server/cache; merged with outbox
     /// snapshots through the pure reducer.
@@ -48,9 +48,7 @@ public final class CloudChatViewModel: ObservableObject {
 
     /// Bind the live `CloudAppState` once the SwiftUI environment is wired.
     public func bind(app: CloudAppState) {
-        guard generation == nil else { return }
-        boundApp = app
-        generation = app.sessionGeneration
+        sessionBinding.bindIfNeeded(app)
     }
 
     public var canSend: Bool {
@@ -95,25 +93,40 @@ public final class CloudChatViewModel: ObservableObject {
         defer { loadingRestorePage = false }
         do {
             let page = try await app.conversations.listMessages(
-                conversationId: conversationId, cursor: cursor, limit: messagePageSize,
+                conversationId: conversationId,
+                cursor: cursor,
+                limit: messagePageSize,
             )
-            guard self.app != nil, !Task.isCancelled else { return }
-            let next = try Self.restorePageCursor(
-                page, conversationId: conversationId, start: cursor, limit: messagePageSize,
-            )
+            guard let currentApp = self.app, !Task.isCancelled else { return }
+            let baseCursor: ConversationPageCursor
+            if replace {
+                baseCursor = ConversationPageCursor(
+                    conversationId: conversationId,
+                    startSequence: cursor,
+                    limit: messagePageSize,
+                )
+            } else {
+                baseCursor = restoreCursor ?? ConversationPageCursor(
+                    conversationId: conversationId,
+                    startSequence: cursor,
+                    limit: messagePageSize,
+                    seenMessageIDs: Set(serverMessages.map(\.id)),
+                )
+            }
+            let advanced = try baseCursor.advancing(with: page, from: cursor)
             if replace {
                 serverMessages = page
             } else {
-                let known = Set(serverMessages.map(\.id))
-                guard page.allSatisfy({ !known.contains($0.id) }) else { throw URLError(.cannotParseResponse) }
                 serverMessages.append(contentsOf: page)
             }
-            nextRestoreCursor = next
+            restoreCursor = advanced
+            nextRestoreCursor = advanced.nextSequence
             error = nil
-            rows = serverMessages.filter { $0.deletedAt == nil }
+            rows = serverMessages
+                .filter { $0.deletedAt == nil }
                 .sorted { $0.sequence < $1.sequence }
                 .map(ChatRowModel.fromServer)
-            updateTitleIfNeeded(app)
+            updateTitleIfNeeded(currentApp)
         } catch {
             guard self.app != nil, !Task.isCancelled else { return }
             if replace { nextRestoreCursor = cursor }
@@ -122,34 +135,28 @@ public final class CloudChatViewModel: ObservableObject {
     }
 
     nonisolated static func restorePageCursor(
-        _ page: [RemoteMessageDTO], conversationId: String, start: Int, limit: Int,
+        _ page: [RemoteMessageDTO],
+        conversationId: String,
+        start: Int,
+        limit: Int,
     ) throws -> Int? {
-        guard start >= 0, page.count <= limit else {
-            throw URLError(.cannotParseResponse)
-        }
-        var ids = Set<String>()
-        var previousSequence = start - 1
-        for message in page {
-            guard message.conversationId == conversationId, message.sequence > previousSequence,
-                  ids.insert(message.id).inserted else { throw URLError(.cannotParseResponse) }
-            previousSequence = message.sequence
-        }
-        guard page.count == limit else { return nil }
-        guard let last = page.last?.sequence, last < Int.max else {
-            throw URLError(.cannotParseResponse)
-        }
-        return last + 1
+        try ConversationPageCursor.nextSequence(
+            for: page,
+            conversationId: conversationId,
+            start: start,
+            limit: limit,
+        )
     }
 
     private func refreshLiveRows() async {
         guard let app else { return }
         let entries = await app.outbox.pendingSnapshots(accountId: accountId ?? "")
-        guard self.app != nil else { return }
+        guard let currentApp = self.app else { return }
         rows = ChatOutboxReducer.merge(
             server: serverMessages,
             outbox: entries.filter { $0.conversationId == conversationId },
         )
-        updateTitleIfNeeded(app)
+        updateTitleIfNeeded(currentApp)
     }
 
     private func updateTitleIfNeeded(_ app: CloudAppState) {

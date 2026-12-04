@@ -24,12 +24,8 @@ public final class CloudMomentsViewModel: ObservableObject {
     @Published public var audienceClass: String = "familiar"
     @Published public private(set) var pendingMediaAssetIds: [String] = []
 
-    private weak var boundApp: CloudAppState?
-    private var generation: UUID?
-    private var app: CloudAppState? {
-        guard let boundApp, boundApp.sessionGeneration == generation else { return nil }
-        return boundApp
-    }
+    private var sessionBinding = CloudSessionBinding()
+    private var app: CloudAppState? { sessionBinding.app }
     private var nextCursor: String?
     private var viewedMomentIds = Set<String>()
     private let logger = CloudLogger.cache
@@ -44,9 +40,7 @@ public final class CloudMomentsViewModel: ObservableObject {
 
     /// Bind the live `CloudAppState` once the SwiftUI environment is wired.
     public func bind(app: CloudAppState) {
-        guard generation == nil else { return }
-        boundApp = app
-        generation = app.sessionGeneration
+        sessionBinding.bindIfNeeded(app)
     }
 
     // MARK: Feed
@@ -56,8 +50,9 @@ public final class CloudMomentsViewModel: ObservableObject {
     public func load() async {
         guard let app = app else { return }
         let repository = app.moments
-        moments = await repository.cachedFeed()
+        let cached = await repository.cachedFeed()
         guard self.app != nil else { return }
+        moments = cached
         do {
             let page = try await repository.list(cursor: nil)
             guard self.app != nil else { return }
@@ -66,6 +61,7 @@ public final class CloudMomentsViewModel: ObservableObject {
             canLoadMore = page.nextCursor != nil
             error = nil
         } catch {
+            guard self.app != nil else { return }
             // Cached rows remain visible; surface the refresh failure.
             self.error = String(describing: error)
         }
@@ -77,6 +73,7 @@ public final class CloudMomentsViewModel: ObservableObject {
         defer { isLoadingMore = false }
         do {
             let page = try await app.moments.list(cursor: nextCursor)
+            guard self.app != nil else { return }
             merge(page.items)
             nextCursor = page.nextCursor
             canLoadMore = page.nextCursor != nil
@@ -86,8 +83,7 @@ public final class CloudMomentsViewModel: ObservableObject {
     }
 
     private func merge(_ page: [MomentsRepository.MomentItem]) {
-        let existing = Dictionary(uniqueKeysWithValues: moments.map { ($0.id, $0) })
-        var merged = existing
+        var merged = Dictionary(uniqueKeysWithValues: moments.map { ($0.id, $0) })
         for item in page { merged[item.id] = item }
         moments = merged.values.sorted { $0.createdAt > $1.createdAt }
     }
@@ -95,9 +91,9 @@ public final class CloudMomentsViewModel: ObservableObject {
     // MARK: View events (real, debounced per moment per session)
 
     public func reportVisible(_ momentId: String) async {
-        guard !viewedMomentIds.contains(momentId) else { return }
+        guard let app, !viewedMomentIds.contains(momentId) else { return }
         viewedMomentIds.insert(momentId)
-        await app?.moments.markViewed(momentId: momentId)
+        await app.moments.markViewed(momentId: momentId)
     }
 
     // MARK: Optimistic reactions/comments
@@ -184,12 +180,14 @@ public final class CloudMomentsViewModel: ObservableObject {
                 audienceClass: audienceClass,
                 mediaAssetIds: pendingMediaAssetIds,
             )
+            guard self.app != nil else { return }
             composerDraft = ""
             pendingMediaAssetIds = []
             uploadProgress = nil
             error = nil
             await load()
         } catch {
+            guard self.app != nil else { return }
             self.error = String(describing: error)
         }
     }
@@ -207,13 +205,16 @@ public final class CloudMomentsViewModel: ObservableObject {
             let service = MediaUploadService(http: app.http)
             let result = try await service.upload(data) { [weak self] fraction in
                 Task { @MainActor [weak self] in
+                    guard self?.app != nil else { return }
                     self?.uploadProgress = fraction
                 }
             }
+            guard self.app != nil else { return }
             pendingMediaAssetIds.append(result.assetId)
             uploadProgress = nil
         } catch {
             uploadProgress = nil
+            guard self.app != nil else { return }
             self.error = String(describing: error)
         }
     }

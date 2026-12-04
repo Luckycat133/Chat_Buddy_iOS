@@ -4,6 +4,19 @@ import SwiftData
 import SwiftUI
 import os
 
+private nonisolated struct DevSignInBody: Codable, Sendable {
+    let displayName: String
+}
+
+private nonisolated struct AccountDeleteRequest: Codable, Sendable {
+    let confirmation: String
+}
+
+private nonisolated struct AccountDeleteReceipt: Decodable, Sendable {
+    let ok: Bool
+    let deletionStartedAt: Date
+}
+
 /// Cloud-first app state. This is the new entry point; the legacy
 /// `AppState` (UserDefaults arrays + local AIPipeline) is being
 /// deprecated per the skill's "Current-repository corrections".
@@ -138,6 +151,25 @@ public final class CloudAppState: ObservableObject {
         }
     }
 
+    func isCurrentGeneration(_ candidate: UUID?) -> Bool {
+        candidate == sessionGeneration
+    }
+
+    private func isCurrentLifetime(_ lifetime: CloudAccountLifetime) -> Bool {
+        scope.lifetime === lifetime && lifetime.isActive
+    }
+
+    private func activeAuthenticatedScope(for generation: UUID) throws -> CloudAccountScope {
+        let current = scope
+        guard isCurrentGeneration(generation),
+              current.accountId != nil,
+              accountDeletion != .submitting else {
+            throw CancellationError()
+        }
+        try current.lifetime.check()
+        return current
+    }
+
     /// Boot the cloud client. Called from `init` of the SwiftUI App.
     public func bootstrap() async {
         guard let session = await auth.currentSession() else {
@@ -158,7 +190,7 @@ public final class CloudAppState: ObservableObject {
     /// mid-onboarding never loses progress.
     func routeAfterSync() async {
         let current = scope
-        guard current.accountId != nil, current.lifetime.isActive else { return }
+        guard current.isAuthenticatedActive else { return }
         do {
             let resume = try await current.http.get(Endpoints.onboardingState, as: OnboardingStatePayload.self)
             try current.lifetime.check()
@@ -179,7 +211,7 @@ public final class CloudAppState: ObservableObject {
     /// requested contextually (after onboarding), not at first launch.
     private func bootstrapPushIfReady() async {
         let lifetime = scope.lifetime
-        guard enablePush, lifetime.isActive, scope.accountId != nil, !pushBootstrapped else { return }
+        guard enablePush, scope.isAuthenticatedActive, !pushBootstrapped else { return }
         pushBootstrapped = true
         await push.bootstrap(shouldRegister: { lifetime.isActive }) { [weak self] route in
             // The route handler is synchronous and may run off the main actor;
@@ -197,31 +229,17 @@ public final class CloudAppState: ObservableObject {
         switch route {
         case .chat, .proactiveMessage:
             selectedTab = .chats
-        case .friendRequest:
-            selectedTab = .contacts
-        case .groupInvitation:
+        case .friendRequest, .groupInvitation:
             selectedTab = .contacts
         case .moment:
             selectedTab = .moments
         }
     }
 
-    /// Best-effort cached display title for a conversation, read on the
-    /// main-actor model context. Falls back to nil (caller localizes).
+    /// Best-effort cached display title for a conversation, delegated to the
+    /// active account scope's `ModelContext` (falls back to nil).
     func cachedConversationTitle(conversationId: String) -> String? {
-        guard scope.accountId != nil, scope.lifetime.isActive else { return nil }
-        let context = ModelContext(container)
-        if let conversation = (try? context.fetch(
-            FetchDescriptor<CachedConversation>(predicate: #Predicate { $0.id == conversationId }),
-        ))?.first, let name = conversation.publicName, !name.isEmpty {
-            return name
-        }
-        if let actor = (try? context.fetch(
-            FetchDescriptor<CachedActor>(predicate: #Predicate { $0.id == conversationId }),
-        ))?.first {
-            return actor.publicName
-        }
-        return nil
+        scope.cachedConversationTitle(conversationId: conversationId)
     }
 
     /// Install the real realtime callbacks. Deferred until `bootstrap`
@@ -245,14 +263,14 @@ public final class CloudAppState: ObservableObject {
     /// refresh only the affected conversation/moment instead of a full
     /// delta pass.
     func handleRealtimeEvent(_ event: RealtimeClient.RealtimeEvent, lifetime: CloudAccountLifetime) async {
-        guard scope.lifetime === lifetime, lifetime.isActive else { return }
+        guard isCurrentLifetime(lifetime) else { return }
         lastRealtimeEvent = event
         await runDeltaSyncAfterRealtime()
     }
 
     /// The server reported an event gap: resume must be a delta sync.
     func handleRealtimeGap(lifetime: CloudAccountLifetime) async {
-        guard scope.lifetime === lifetime, lifetime.isActive else { return }
+        guard isCurrentLifetime(lifetime) else { return }
         logger.notice("realtime gap detected; running delta sync")
         await runDeltaSyncAfterRealtime()
     }
@@ -284,22 +302,25 @@ public final class CloudAppState: ObservableObject {
     /// Sign-in via the dev convenience endpoint. Production swaps in
     /// Sign in with Apple + magic link.
     public func devSignIn(displayName: String) async throws {
-        struct Body: Codable { let displayName: String }
-        struct Response: Codable, Sendable {
-            let accessToken: String
-            let accessExpiresAt: Date
-            let refreshToken: String
-            let refreshExpiresAt: Date
-            let accountId: String
-            let actorId: String
-        }
+        try await performSignInExchange(
+            endpoint: Endpoints.devSignIn(displayName: displayName),
+            body: DevSignInBody(displayName: displayName),
+            appleSubject: nil,
+        )
+    }
+
+    /// Shared token-exchange pipeline bound to the pre-request `sessionGeneration`.
+    func performSignInExchange<Body: Encodable & Sendable>(
+        endpoint: APIEndpoint,
+        body: Body,
+        appleSubject: String?,
+    ) async throws {
         let initialGeneration = sessionGeneration
-        let body = Body(displayName: displayName)
         let response = try await http.send(
-            Endpoints.devSignIn(displayName: displayName),
+            endpoint,
             method: "POST",
             body: body,
-            as: Response.self,
+            as: AuthTokenExchangeResponse.self,
         )
         try await acceptSignIn(
             AuthTokens(
@@ -310,11 +331,12 @@ public final class CloudAppState: ObservableObject {
                 accessExpiresAt: response.accessExpiresAt,
             ),
             generation: initialGeneration,
+            appleSubject: appleSubject,
         )
     }
 
     func acceptSignIn(_ tokens: AuthTokens, generation: UUID, appleSubject: String? = nil) async throws {
-        guard generation == sessionGeneration else { throw CancellationError() }
+        guard isCurrentGeneration(generation) else { throw CancellationError() }
         try await establishSession(accountId: tokens.accountId, tokens: tokens, appleSubject: appleSubject)
     }
 
@@ -377,12 +399,12 @@ public final class CloudAppState: ObservableObject {
         }
         accountDeletion = .submitting
         let current = scope
-        struct Request: Codable { let confirmation: String }
-        struct Receipt: Decodable, Sendable { let ok: Bool; let deletionStartedAt: Date }
         do {
             let receipt = try await current.http.send(
-                Endpoints.accountDelete, method: "POST",
-                body: Request(confirmation: "delete my account"), as: Receipt.self,
+                Endpoints.accountDelete,
+                method: "POST",
+                body: AccountDeleteRequest(confirmation: "delete my account"),
+                as: AccountDeleteReceipt.self,
             )
             guard receipt.ok else {
                 await markDeletionUnconfirmed()
@@ -408,7 +430,7 @@ public final class CloudAppState: ObservableObject {
     }
 
     private func onSessionRevoked(lifetime: CloudAccountLifetime) async {
-        guard scope.lifetime === lifetime, lifetime.isActive, !changingSession else { return }
+        guard isCurrentLifetime(lifetime), !changingSession else { return }
         if accountDeletion == .submitting {
             revocationPending = true
             return
@@ -418,7 +440,7 @@ public final class CloudAppState: ObservableObject {
 
     func resume() async {
         let active = scope
-        guard active.accountId != nil, active.lifetime.isActive else { return }
+        guard active.isAuthenticatedActive else { return }
         if await active.authService.checkAppleCredentialRevoked() {
             await active.authService.performSessionRevocation(.appleCredentialRevoked)
         } else if active.lifetime.isActive {
@@ -460,30 +482,26 @@ public final class CloudAppState: ObservableObject {
     /// Archive writes deliberately don't emit message-send events. Read only
     /// authoritative affected timelines, bound to the old account's lifetime.
     func refreshAfterPortableMerge(_ receipt: PortableBackupMergeService.Receipt, generation: UUID) async throws {
-        let current = scope
-        guard generation == sessionGeneration, current.accountId != nil,
-              accountDeletion != .submitting else { throw CancellationError() }
-        try current.lifetime.check()
+        let current = try activeAuthenticatedScope(for: generation)
         try await current.conversations.retainArchiveReadback(receipt)
         try await retryPortableMergeReadback(generation: generation)
     }
 
     func hasPendingPortableMergeReadback(generation: UUID) async -> Bool {
+        guard isCurrentGeneration(generation), scope.accountId != nil else { return false }
         let current = scope
-        guard generation == sessionGeneration, current.accountId != nil else { return false }
         let pending = try? await current.conversations.pendingArchiveReadback()
-        return generation == sessionGeneration && current.lifetime.isActive && pending?.isEmpty == false
+        return isCurrentGeneration(generation) && current.lifetime.isActive && pending?.isEmpty == false
     }
 
     func retryPortableMergeReadback(generation: UUID) async throws {
-        let current = scope
-        guard generation == sessionGeneration, current.accountId != nil,
-              accountDeletion != .submitting else { throw CancellationError() }
-        try current.lifetime.check()
+        let current = try activeAuthenticatedScope(for: generation)
         guard let actorId = await auth.currentActorId() else { throw CancellationError() }
         try current.lifetime.check()
         defer {
-            if generation == sessionGeneration, current.lifetime.isActive { archiveMergeRevision = UUID() }
+            if isCurrentGeneration(generation), current.lifetime.isActive {
+                archiveMergeRevision = UUID()
+            }
         }
         try await current.conversations.reconcileRetainedArchiveReadback(myActorId: actorId)
         try current.lifetime.check()
@@ -512,7 +530,7 @@ public final class CloudAppState: ObservableObject {
 }
 
 /// `/v1/onboarding` response payload (server-authoritative state machine).
-public struct OnboardingStatePayload: Codable, Sendable {
+public nonisolated struct OnboardingStatePayload: Codable, Sendable {
     public let state: String
     public let step: Int?
     public let awaitingUser: Bool?

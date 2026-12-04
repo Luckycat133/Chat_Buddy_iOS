@@ -1,13 +1,33 @@
 import Foundation
 
-// MARK: - Forward-compatible enums with unknown fallback
+// MARK: - Forward-compatible enums & actor identity rules
 //
 // Per skill §"API models and contract discipline": unknown enum fallback
 // where forward compatibility is required. These mirror the server's
 // `shared/contracts/enums.ts` (contract 2026-08-18-demo-v1); newer server
 // values decode as `.unknown(raw)` instead of failing the whole DTO.
 
-public enum RemoteActorType: Sendable, Equatable, Hashable {
+public nonisolated enum RemoteActorIdentity {
+    public static let humanReservedPrefix = "00000000-"
+
+    /// Single source of truth for human-authored messages across DTOs and
+    /// SwiftData cache projections.
+    ///
+    /// Signed-in humans carry the reserved all-zero UUID prefix (`00000000-…`);
+    /// `actorId == conversationId` preserves compatibility with older direct
+    /// conversation payloads that collapsed sender into conversation ID.
+    public static func isHumanActorId(_ actorId: String, inConversation conversationId: String? = nil) -> Bool {
+        actorId.hasPrefix(humanReservedPrefix)
+            || (conversationId != nil && actorId == conversationId)
+    }
+
+    /// Reaction rows in Moments match any human-prefixed actor identifier.
+    public static func isHumanReactionActorId(_ actorId: String) -> Bool {
+        actorId.contains(humanReservedPrefix)
+    }
+}
+
+public nonisolated enum RemoteActorType: Sendable, Equatable, Hashable {
     case human
     case character
     case unknown(String)
@@ -35,7 +55,7 @@ public enum RemoteActorType: Sendable, Equatable, Hashable {
     }
 }
 
-public enum RemoteConversationType: Sendable, Equatable, Hashable {
+public nonisolated enum RemoteConversationType: Sendable, Equatable, Hashable {
     case direct
     case group
     case hiddenAiDirect
@@ -58,9 +78,24 @@ public enum RemoteConversationType: Sendable, Equatable, Hashable {
         case .unknown(let raw): return raw
         }
     }
+
+    public var isDirect: Bool {
+        if case .direct = self { return true }
+        return false
+    }
+
+    public var isGroup: Bool {
+        if case .group = self { return true }
+        return false
+    }
+
+    public var isHiddenAiDirect: Bool {
+        if case .hiddenAiDirect = self { return true }
+        return false
+    }
 }
 
-public enum RemoteMessageKind: Sendable, Equatable, Hashable {
+public nonisolated enum RemoteMessageKind: Sendable, Equatable, Hashable {
     case text
     case image
     case system
@@ -91,6 +126,29 @@ public enum RemoteMessageKind: Sendable, Equatable, Hashable {
     }
 }
 
+/// Shared wire payload for durable outbox message sends and snapshot decoding.
+nonisolated struct OutboxMessagePayload: Codable, Sendable, Equatable {
+    let clientIdempotencyKey: String
+    let content: String
+    let replyToMessageId: String?
+
+    init(clientIdempotencyKey: String, content: String, replyToMessageId: String? = nil) {
+        self.clientIdempotencyKey = clientIdempotencyKey
+        self.content = content
+        self.replyToMessageId = replyToMessageId
+    }
+}
+
+/// Shared token-exchange response shape for `/v1/auth/apple` and `/v1/auth/dev-signin`.
+nonisolated struct AuthTokenExchangeResponse: Codable, Sendable, Equatable {
+    let accessToken: String
+    let accessExpiresAt: Date
+    let refreshToken: String
+    let refreshExpiresAt: Date
+    let accountId: String
+    let actorId: String
+}
+
 /// Server DTOs for the cloud surface consumed by iOS.
 ///
 /// Per skill §"API models and contract discipline":
@@ -100,7 +158,7 @@ public enum RemoteMessageKind: Sendable, Equatable, Hashable {
 ///   - no force unwraps for server data
 ///   - separate from long-lived SwiftUI state (handled in `ActorViewData`)
 
-public struct RemoteActorDTO: Codable, Sendable, Equatable {
+public nonisolated struct RemoteActorDTO: Codable, Sendable, Equatable {
     public let id: String
     public let socialGraphId: String
     public let type: String
@@ -149,7 +207,7 @@ public struct RemoteActorDTO: Codable, Sendable, Equatable {
     }
 }
 
-public struct RemoteConversationDTO: Codable, Sendable, Equatable {
+public nonisolated struct RemoteConversationDTO: Codable, Sendable, Equatable {
     public let id: String
     public let socialGraphId: String
     public let type: String
@@ -175,9 +233,28 @@ public struct RemoteConversationDTO: Codable, Sendable, Equatable {
         self.status = status
         self.createdAt = createdAt
     }
+
+    /// Synthesizes a REST-derived active conversation shell when `/v1/conversations`
+    /// omits sync-only graph/creator columns until the next delta upsert arrives.
+    static func restPlaceholder(
+        id: String,
+        type: String,
+        publicName: String?,
+        createdAt: Date,
+    ) -> RemoteConversationDTO {
+        RemoteConversationDTO(
+            id: id,
+            socialGraphId: "",
+            type: type,
+            publicName: publicName,
+            createdByActorId: "",
+            status: "active",
+            createdAt: createdAt,
+        )
+    }
 }
 
-public struct RemoteMessageDTO: Codable, Sendable, Equatable {
+public nonisolated struct RemoteMessageDTO: Codable, Sendable, Equatable {
     public let id: String
     public let conversationId: String
     public let senderActorId: String
@@ -197,16 +274,8 @@ public struct RemoteMessageDTO: Codable, Sendable, Equatable {
     public let deletedAt: Date?
 
     /// Single source of truth for "was this written by a human?".
-    ///
-    /// Server convention (see CloudClientTests + chat skill): the signed-in
-    /// human's actor id carries the reserved all-zero UUID prefix
-    /// (`00000000-…`); character actors (Mira/Luna/Max) use ordinary UUIDs.
-    /// `senderActorId == conversationId` additionally covers older server
-    /// payloads that collapsed the sender into the direct-conversation id.
-    /// The former `hasPrefix("user-")` check was dropped: no server payload
-    /// uses that prefix and it misclassified every character message.
     public var isFromHuman: Bool {
-        senderActorId.hasPrefix("00000000-") || senderActorId == conversationId
+        RemoteActorIdentity.isHumanActorId(senderActorId, inConversation: conversationId)
     }
 
     public init(
@@ -250,9 +319,7 @@ public struct RemoteMessageDTO: Codable, Sendable, Equatable {
     /// Custom decode because the server sends `structuredPayload` as
     /// `record(z.unknown()) | null` (contract message.ts), i.e. an actual
     /// JSON object — not a string. Objects are canonicalized to JSON text
-    /// for cache storage; strings/null pass through. The former synthesized
-    /// decode threw `typeMismatch` on every invitation/action_result
-    /// message payload.
+    /// for cache storage; strings/null pass through.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
@@ -268,17 +335,9 @@ public struct RemoteMessageDTO: Codable, Sendable, Equatable {
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         editedAt = try container.decodeIfPresent(Date.self, forKey: .editedAt)
         deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
-
-        let rawPayload = try container.decodeIfPresent(AnyJSON.self, forKey: .structuredPayload)
-        switch rawPayload {
-        case .none, .some(.null):
-            structuredPayload = nil
-        case .some(.string(let text)):
-            structuredPayload = text
-        case .some(let value):
-            let data = try JSONEncoder().encode(value)
-            structuredPayload = String(data: data, encoding: .utf8)
-        }
+        structuredPayload = try container
+            .decodeIfPresent(AnyJSON.self, forKey: .structuredPayload)?
+            .optionalCanonicalStringOrJSON()
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -300,7 +359,7 @@ public struct RemoteMessageDTO: Codable, Sendable, Equatable {
     }
 }
 
-public struct RemoteMomentDTO: Codable, Sendable, Equatable {
+public nonisolated struct RemoteMomentDTO: Codable, Sendable, Equatable {
     public let id: String
     public let actorId: String
     public let socialGraphId: String
@@ -331,7 +390,7 @@ public struct RemoteMomentDTO: Codable, Sendable, Equatable {
     }
 }
 
-public struct RemoteMomentInteractionDTO: Codable, Sendable, Equatable {
+public nonisolated struct RemoteMomentInteractionDTO: Codable, Sendable, Equatable {
     public let id: String
     public let momentId: String
     public let actorId: String
@@ -359,7 +418,7 @@ public struct RemoteMomentInteractionDTO: Codable, Sendable, Equatable {
     }
 }
 
-public struct RemoteFriendRequestDTO: Codable, Sendable, Equatable {
+public nonisolated struct RemoteFriendRequestDTO: Codable, Sendable, Equatable {
     public let id: String
     public let senderActorId: String
     public let recipientActorId: String
@@ -384,7 +443,7 @@ public struct RemoteFriendRequestDTO: Codable, Sendable, Equatable {
     }
 }
 
-public struct RemoteRelationshipDTO: Codable, Sendable, Equatable {
+public nonisolated struct RemoteRelationshipDTO: Codable, Sendable, Equatable {
     public let id: String
     public let actorAId: String
     public let actorBId: String
@@ -409,7 +468,7 @@ public struct RemoteRelationshipDTO: Codable, Sendable, Equatable {
     }
 }
 
-public struct RemoteMemoryItemDTO: Codable, Sendable, Equatable {
+public nonisolated struct RemoteMemoryItemDTO: Codable, Sendable, Equatable {
     public let id: String
     public let ownerActorId: String
     public let relationshipId: String?
@@ -446,7 +505,7 @@ public struct RemoteMemoryItemDTO: Codable, Sendable, Equatable {
     }
 }
 
-public struct RemoteWorldEventDTO: Codable, Sendable, Equatable {
+public nonisolated struct RemoteWorldEventDTO: Codable, Sendable, Equatable {
     public let id: String
     public let socialGraphId: String
     public let type: String
@@ -484,17 +543,9 @@ public struct RemoteWorldEventDTO: Codable, Sendable, Equatable {
         type = try container.decode(String.self, forKey: .type)
         actorId = try container.decode(String.self, forKey: .actorId)
         occurredAt = try container.decode(Date.self, forKey: .occurredAt)
-
-        let policy = try container.decode(AnyJSON.self, forKey: .visibilityPolicy)
-        switch policy {
-        case .string(let value):
-            visibilityPolicy = value
-        default:
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            let data = try encoder.encode(policy)
-            visibilityPolicy = String(decoding: data, as: UTF8.self)
-        }
+        visibilityPolicy = try container
+            .decode(AnyJSON.self, forKey: .visibilityPolicy)
+            .canonicalStringOrJSON()
     }
 }
 
@@ -503,7 +554,7 @@ public struct RemoteWorldEventDTO: Codable, Sendable, Equatable {
 /// Contract `conversation.ts` member row. Sync upserts key members by
 /// `(conversationId, actorId)`; the optional server row id is carried but
 /// not used for cache identity.
-public struct RemoteConversationMemberDTO: Codable, Sendable, Equatable {
+public nonisolated struct RemoteConversationMemberDTO: Codable, Sendable, Equatable {
     public let id: String?
     public let conversationId: String
     public let actorId: String
@@ -535,10 +586,30 @@ public struct RemoteConversationMemberDTO: Codable, Sendable, Equatable {
         self.leftAt = leftAt
         self.lastReadSequence = lastReadSequence
     }
+
+    /// Active member projection synthesized during REST onboarding hydration
+    /// or receipt-verified archive rebuilds.
+    static func activeMember(
+        conversationId: String,
+        actorId: String,
+        lastReadSequence: Int,
+    ) -> RemoteConversationMemberDTO {
+        RemoteConversationMemberDTO(
+            id: nil,
+            conversationId: conversationId,
+            actorId: actorId,
+            status: "active",
+            role: "member",
+            invitedByActorId: nil,
+            joinedAt: nil,
+            leftAt: nil,
+            lastReadSequence: lastReadSequence,
+        )
+    }
 }
 
 /// Contract `message.ts` MessageBurst row.
-public struct RemoteMessageBurstDTO: Codable, Sendable, Equatable {
+public nonisolated struct RemoteMessageBurstDTO: Codable, Sendable, Equatable {
     public let id: String
     public let conversationId: String
     public let senderActorId: String
@@ -570,7 +641,7 @@ public struct RemoteMessageBurstDTO: Codable, Sendable, Equatable {
 }
 
 /// Contract `social.ts` GroupInvitation row.
-public struct RemoteGroupInvitationDTO: Codable, Sendable, Equatable {
+public nonisolated struct RemoteGroupInvitationDTO: Codable, Sendable, Equatable {
     public let id: String
     public let conversationId: String
     public let inviterActorId: String

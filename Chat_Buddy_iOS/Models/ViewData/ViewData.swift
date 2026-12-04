@@ -40,17 +40,10 @@ public struct ConversationViewData: Identifiable, Hashable, Sendable {
     public init(cached: CachedConversation) {
         self.id = cached.id
         self.title = cached.publicName
-        self.conversationType = RemoteConversationType(serverValue: cached.type)
-        if case .group = conversationType {
-            self.isGroup = true
-        } else {
-            self.isGroup = false
-        }
-        if case .hiddenAiDirect = conversationType {
-            self.isHiddenAiDirect = true
-        } else {
-            self.isHiddenAiDirect = false
-        }
+        let parsedType = RemoteConversationType(serverValue: cached.type)
+        self.conversationType = parsedType
+        self.isGroup = parsedType.isGroup
+        self.isHiddenAiDirect = parsedType.isHiddenAiDirect
         self.status = cached.status
     }
 }
@@ -72,8 +65,10 @@ public struct MessageViewData: Identifiable, Hashable, Sendable {
         self.conversationId = cached.conversationId
         self.text = cached.deletedAt == nil ? cached.content : ""
         self.kind = RemoteMessageKind(serverValue: cached.kind)
-        self.isFromHuman = cached.senderActorId.hasPrefix("00000000-")
-            || cached.senderActorId == cached.conversationId
+        self.isFromHuman = RemoteActorIdentity.isHumanActorId(
+            cached.senderActorId,
+            inConversation: cached.conversationId,
+        )
         self.sentAt = cached.createdAt
         self.editedAt = cached.editedAt
         self.isDeleted = cached.deletedAt != nil

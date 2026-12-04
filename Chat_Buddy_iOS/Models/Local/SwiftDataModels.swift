@@ -41,9 +41,28 @@ public final class CachedActor {
 
 extension CachedActor {
     convenience init(remote dto: RemoteActorDTO) {
-        self.init(id: dto.id, socialGraphId: dto.socialGraphId, type: dto.type,
-                  publicName: dto.publicName, avatarAssetId: dto.avatarAssetId,
-                  templateId: dto.templateId, status: dto.status, updatedAt: Date())
+        self.init(
+            id: dto.id,
+            socialGraphId: dto.socialGraphId,
+            type: dto.type,
+            publicName: dto.publicName,
+            avatarAssetId: dto.avatarAssetId,
+            templateId: dto.templateId,
+            status: dto.status,
+            updatedAt: Date(),
+        )
+    }
+
+    func apply(remote dto: RemoteActorDTO, preserveMissingGraph: Bool = false) {
+        if !preserveMissingGraph || !dto.socialGraphId.isEmpty {
+            socialGraphId = dto.socialGraphId
+        }
+        type = dto.type
+        publicName = dto.publicName
+        avatarAssetId = dto.avatarAssetId
+        templateId = dto.templateId
+        status = dto.status
+        updatedAt = Date()
     }
 }
 
@@ -76,6 +95,30 @@ public final class CachedConversation {
     }
 }
 
+extension CachedConversation {
+    convenience init(remote dto: RemoteConversationDTO) {
+        self.init(
+            id: dto.id,
+            socialGraphId: dto.socialGraphId,
+            type: dto.type,
+            publicName: dto.publicName,
+            createdByActorId: dto.createdByActorId,
+            status: dto.status,
+            createdAt: dto.createdAt,
+        )
+    }
+
+    /// Updates mutable server fields while preserving the original `createdAt`
+    /// so REST placeholder hydration never overwrites an authoritative timestamp.
+    func apply(remote dto: RemoteConversationDTO) {
+        socialGraphId = dto.socialGraphId
+        type = dto.type
+        publicName = dto.publicName
+        createdByActorId = dto.createdByActorId
+        status = dto.status
+    }
+}
+
 @Model
 public final class CachedConversationMember {
     public var conversationId: String
@@ -105,6 +148,37 @@ public final class CachedConversationMember {
         self.joinedAt = joinedAt
         self.leftAt = leftAt
         self.lastReadSequence = lastReadSequence
+    }
+}
+
+extension CachedConversationMember {
+    convenience init(remote dto: RemoteConversationMemberDTO) {
+        self.init(
+            conversationId: dto.conversationId,
+            actorId: dto.actorId,
+            status: dto.status,
+            role: dto.role,
+            invitedByActorId: dto.invitedByActorId,
+            joinedAt: dto.joinedAt,
+            leftAt: dto.leftAt,
+            lastReadSequence: dto.lastReadSequence ?? 0,
+        )
+    }
+
+    func applySyncUpsert(_ dto: RemoteConversationMemberDTO) {
+        status = dto.status
+        role = dto.role
+        invitedByActorId = dto.invitedByActorId
+        joinedAt = dto.joinedAt
+        leftAt = dto.leftAt
+        lastReadSequence = dto.lastReadSequence ?? lastReadSequence
+    }
+
+    func advanceReadCursorIfAhead(_ candidate: Int?, status updatedStatus: String) {
+        if let candidate, candidate > lastReadSequence {
+            lastReadSequence = candidate
+        }
+        status = updatedStatus
     }
 }
 
@@ -161,6 +235,60 @@ public final class CachedMessage {
     }
 }
 
+extension CachedMessage {
+    convenience init(remote dto: RemoteMessageDTO) {
+        self.init(
+            id: dto.id,
+            conversationId: dto.conversationId,
+            senderActorId: dto.senderActorId,
+            sequence: dto.sequence,
+            clientIdempotencyKey: dto.clientIdempotencyKey,
+            kind: dto.kind,
+            content: dto.content,
+            structuredPayload: dto.structuredPayload,
+            replyToMessageId: dto.replyToMessageId,
+            burstId: dto.burstId,
+            status: dto.status,
+            createdAt: dto.createdAt,
+            editedAt: dto.editedAt,
+            deletedAt: dto.deletedAt,
+        )
+    }
+
+    func apply(remote dto: RemoteMessageDTO) {
+        conversationId = dto.conversationId
+        senderActorId = dto.senderActorId
+        sequence = dto.sequence
+        kind = dto.kind
+        content = dto.content
+        structuredPayload = dto.structuredPayload
+        replyToMessageId = dto.replyToMessageId
+        burstId = dto.burstId
+        status = dto.status
+        editedAt = dto.editedAt
+        deletedAt = dto.deletedAt
+    }
+
+    func asRemoteDTO() -> RemoteMessageDTO {
+        RemoteMessageDTO(
+            id: id,
+            conversationId: conversationId,
+            senderActorId: senderActorId,
+            sequence: sequence,
+            clientIdempotencyKey: clientIdempotencyKey,
+            kind: kind,
+            content: content,
+            structuredPayload: structuredPayload,
+            replyToMessageId: replyToMessageId,
+            burstId: burstId,
+            status: status,
+            createdAt: createdAt,
+            editedAt: editedAt,
+            deletedAt: deletedAt,
+        )
+    }
+}
+
 @Model
 public final class CachedMessageBurst {
     @Attribute(.unique) public var id: String
@@ -190,6 +318,27 @@ public final class CachedMessageBurst {
         self.closedReason = closedReason
         self.openedAt = openedAt
         self.closedAt = closedAt
+    }
+}
+
+extension CachedMessageBurst {
+    convenience init(remote dto: RemoteMessageBurstDTO) {
+        self.init(
+            id: dto.id,
+            conversationId: dto.conversationId,
+            senderActorId: dto.senderActorId,
+            firstMessageSequence: dto.firstMessageSequence,
+            lastMessageSequence: dto.lastMessageSequence,
+            closedReason: dto.closedReason,
+            openedAt: dto.openedAt,
+            closedAt: dto.closedAt,
+        )
+    }
+
+    func apply(remote dto: RemoteMessageBurstDTO) {
+        lastMessageSequence = dto.lastMessageSequence
+        closedReason = dto.closedReason
+        closedAt = dto.closedAt
     }
 }
 
@@ -225,6 +374,29 @@ public final class CachedMoment {
     }
 }
 
+extension CachedMoment {
+    convenience init(remote dto: RemoteMomentDTO) {
+        self.init(
+            id: dto.id,
+            actorId: dto.actorId,
+            socialGraphId: dto.socialGraphId,
+            content: dto.content,
+            audiencePolicy: dto.audiencePolicy,
+            sourceEventId: dto.sourceEventId,
+            createdAt: dto.createdAt,
+            deletedAt: dto.deletedAt,
+        )
+    }
+
+    func apply(remote dto: RemoteMomentDTO) {
+        actorId = dto.actorId
+        content = dto.content
+        audiencePolicy = dto.audiencePolicy
+        sourceEventId = dto.sourceEventId
+        deletedAt = dto.deletedAt
+    }
+}
+
 @Model
 public final class CachedMomentInteraction {
     @Attribute(.unique) public var id: String
@@ -254,6 +426,26 @@ public final class CachedMomentInteraction {
     }
 }
 
+extension CachedMomentInteraction {
+    convenience init(remote dto: RemoteMomentInteractionDTO) {
+        self.init(
+            id: dto.id,
+            momentId: dto.momentId,
+            actorId: dto.actorId,
+            type: dto.type,
+            content: dto.content,
+            parentInteractionId: dto.parentInteractionId,
+            createdAt: dto.createdAt,
+        )
+    }
+
+    func apply(remote dto: RemoteMomentInteractionDTO) {
+        type = dto.type
+        content = dto.content
+        parentInteractionId = dto.parentInteractionId
+    }
+}
+
 @Model
 public final class CachedFriendRequest {
     @Attribute(.unique) public var id: String
@@ -280,6 +472,24 @@ public final class CachedFriendRequest {
     }
 }
 
+extension CachedFriendRequest {
+    convenience init(remote dto: RemoteFriendRequestDTO) {
+        self.init(
+            id: dto.id,
+            senderActorId: dto.senderActorId,
+            recipientActorId: dto.recipientActorId,
+            status: dto.status,
+            note: dto.note,
+            createdAt: dto.createdAt,
+        )
+    }
+
+    func apply(remote dto: RemoteFriendRequestDTO) {
+        status = dto.status
+        note = dto.note
+    }
+}
+
 @Model
 public final class CachedRelationship {
     @Attribute(.unique) public var id: String
@@ -303,6 +513,24 @@ public final class CachedRelationship {
         self.state = state
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+}
+
+extension CachedRelationship {
+    convenience init(remote dto: RemoteRelationshipDTO) {
+        self.init(
+            id: dto.id,
+            actorAId: dto.actorAId,
+            actorBId: dto.actorBId,
+            state: dto.state,
+            createdAt: dto.createdAt,
+            updatedAt: dto.updatedAt,
+        )
+    }
+
+    func apply(remote dto: RemoteRelationshipDTO) {
+        state = dto.state
+        updatedAt = dto.updatedAt
     }
 }
 
@@ -335,6 +563,27 @@ public final class CachedGroupInvitation {
         self.status = status
         self.createdAt = createdAt
         self.decidedAt = decidedAt
+    }
+}
+
+extension CachedGroupInvitation {
+    convenience init(remote dto: RemoteGroupInvitationDTO) {
+        self.init(
+            id: dto.id,
+            conversationId: dto.conversationId,
+            inviterActorId: dto.inviterActorId,
+            inviteeActorId: dto.inviteeActorId,
+            purpose: dto.purpose ?? "",
+            status: dto.status,
+            createdAt: dto.createdAt,
+            decidedAt: dto.decidedAt,
+        )
+    }
+
+    func apply(remote dto: RemoteGroupInvitationDTO) {
+        purpose = dto.purpose ?? ""
+        status = dto.status
+        decidedAt = dto.decidedAt
     }
 }
 
@@ -376,6 +625,31 @@ public final class CachedMemoryItem {
     }
 }
 
+extension CachedMemoryItem {
+    convenience init(remote dto: RemoteMemoryItemDTO) {
+        self.init(
+            id: dto.id,
+            ownerActorId: dto.ownerActorId,
+            relationshipId: dto.relationshipId,
+            type: dto.type,
+            objectiveFact: dto.objectiveFact,
+            subjectiveInterpretation: dto.subjectiveInterpretation,
+            confidence: dto.confidence,
+            visibilityPolicy: dto.visibilityPolicy,
+            sharePolicy: dto.sharePolicy,
+            createdAt: dto.createdAt,
+        )
+    }
+
+    func apply(remote dto: RemoteMemoryItemDTO) {
+        objectiveFact = dto.objectiveFact
+        subjectiveInterpretation = dto.subjectiveInterpretation
+        confidence = dto.confidence
+        visibilityPolicy = dto.visibilityPolicy
+        sharePolicy = dto.sharePolicy
+    }
+}
+
 @Model
 public final class CachedWorldEvent {
     @Attribute(.unique) public var id: String
@@ -402,6 +676,27 @@ public final class CachedWorldEvent {
         self.occurredAt = occurredAt
         self.visibilityPolicy = visibilityPolicy
         self.deletedAt = deletedAt
+    }
+}
+
+extension CachedWorldEvent {
+    convenience init(remote dto: RemoteWorldEventDTO) {
+        self.init(
+            id: dto.id,
+            socialGraphId: dto.socialGraphId,
+            type: dto.type,
+            actorId: dto.actorId,
+            occurredAt: dto.occurredAt,
+            visibilityPolicy: dto.visibilityPolicy,
+            deletedAt: nil,
+        )
+    }
+
+    func apply(remote dto: RemoteWorldEventDTO) {
+        type = dto.type
+        actorId = dto.actorId
+        occurredAt = dto.occurredAt
+        visibilityPolicy = dto.visibilityPolicy
     }
 }
 
@@ -476,6 +771,7 @@ public final class OutboxMutation {
         self.updatedAt = updatedAt
     }
 }
+
 /// Device-local settings per skill §"Replace local authority with cache":
 /// small non-sensitive preferences live in SwiftData (NOT full legacy
 /// message/moment arrays — those are forbidden in cloud mode). Keychain

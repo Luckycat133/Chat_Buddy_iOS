@@ -20,7 +20,6 @@ struct PortableAccountBackupView: View {
     @State private var pendingReadback = false
 
     private var merger: PortableBackupMergeService { PortableBackupMergeService(http: cloud.http) }
-
     private var service: PortableAccountBackupService { PortableAccountBackupService(http: cloud.http) }
 
     var body: some View {
@@ -29,7 +28,7 @@ struct PortableAccountBackupView: View {
                 Button(label("导出当前帐号聊天", "Export current account chats")) {
                     run { generation in
                         let backup = try await service.read(live: true)
-                        guard generation == cloud.sessionGeneration else { return }
+                        guard isCurrent(generation) else { return }
                         prepareExport(backup)
                     }
                 }
@@ -43,10 +42,12 @@ struct PortableAccountBackupView: View {
                         run { generation in
                             let importer = service
                             _ = try await importer.restore(pending)
-                            guard generation == cloud.sessionGeneration else { return }
+                            guard isCurrent(generation) else { return }
                             let reread = try await importer.read(live: false)
-                            guard generation == cloud.sessionGeneration else { return }
-                            guard reread.sha256 == pending.sha256 else { throw PortableAccountBackup.BackupError.transferMismatch }
+                            guard isCurrent(generation) else { return }
+                            guard reread.sha256 == pending.sha256 else {
+                                throw PortableAccountBackup.BackupError.transferMismatch
+                            }
                             restored = reread
                             self.pending = nil
                         }
@@ -56,7 +57,7 @@ struct PortableAccountBackupView: View {
                     clearMerge()
                     run { generation in
                         let backup = try await service.read(live: false)
-                        guard generation == cloud.sessionGeneration else { return }
+                        guard isCurrent(generation) else { return }
                         restored = backup
                     }
                 }
@@ -284,21 +285,21 @@ struct PortableAccountBackupView: View {
                   let activeID = await cloud.auth.currentAccountId(),
                   let archiveUUID = UUID(uuidString: archiveID),
                   archiveUUID == UUID(uuidString: activeID),
-                  generation == cloud.sessionGeneration else {
-                guard generation == cloud.sessionGeneration else { return }
-                self.error = label("仅可预览当前账号的备份。", "Only the current account's backup can be previewed.")
+                  isCurrent(generation) else {
+                setError(label("仅可预览当前账号的备份。", "Only the current account's backup can be previewed."),
+                         for: generation)
                 return
             }
             do {
                 let plan = try await client.preview(for: backup)
-                guard generation == cloud.sessionGeneration else { return }
+                guard isCurrent(generation) else { return }
                 mergePreview = plan
             } catch PortableBackupMergeService.MergeError.archiveChanged {
-                guard generation == cloud.sessionGeneration else { return }
-                self.error = label("已保存备份已变化，请重新打开后预览。", "The saved backup changed. Open it again to preview.")
+                setError(label("已保存备份已变化，请重新打开后预览。", "The saved backup changed. Open it again to preview."),
+                         for: generation)
             } catch {
-                guard generation == cloud.sessionGeneration else { return }
-                self.error = label("无法预览。未发起在线合并。", "Preview failed. No live merge was requested.")
+                setError(label("无法预览。未发起在线合并。", "Preview failed. No live merge was requested."),
+                         for: generation)
             }
         }
     }
@@ -317,21 +318,22 @@ struct PortableAccountBackupView: View {
             do {
                 receipt = try await client.commit(plan, confirmed: true)
             } catch PortableBackupMergeService.MergeError.stalePreview {
-                guard generation == cloud.sessionGeneration else { return }
-                self.error = label("归档或在线记录已变化。请重新预览，不能沿用旧确认。",
-                                   "The backup or live records changed. Refresh the preview before confirming again.")
+                setError(label("归档或在线记录已变化。请重新预览，不能沿用旧确认。",
+                               "The backup or live records changed. Refresh the preview before confirming again."),
+                         for: generation)
                 return
             } catch {
-                guard generation == cloud.sessionGeneration else { return }
-                self.error = label("无法确认合并结果。请先重新预览，不会自动重试。",
-                                   "The merge result is unconfirmed. Preview again first; nothing will retry automatically.")
+                setError(label("无法确认合并结果。请先重新预览，不会自动重试。",
+                               "The merge result is unconfirmed. Preview again first; nothing will retry automatically."),
+                         for: generation)
                 return
             }
-            guard generation == cloud.sessionGeneration else { return }
+            guard isCurrent(generation) else { return }
             guard Set(receipt.affectedConversationIds.compactMap { UUID(uuidString: $0) })
                 .isSubset(of: archivedIDs) else {
-                self.error = label("无法核对回执范围，请重新预览。不会自动重试。",
-                                   "The receipt scope could not be verified. Preview again; nothing will retry automatically.")
+                setError(label("无法核对回执范围，请重新预览。不会自动重试。",
+                               "The receipt scope could not be verified. Preview again; nothing will retry automatically."),
+                         for: generation)
                 return
             }
             mergedWindows = receipt.affectedConversationStarts
@@ -342,9 +344,9 @@ struct PortableAccountBackupView: View {
             do {
                 try await cloud.refreshAfterPortableMerge(receipt, generation: generation)
             } catch {
-                guard generation == cloud.sessionGeneration else { return }
-                mergeStatus = label("云端合并已确认，本机尚未完全同步。",
-                                    "Cloud merge confirmed; the local refresh is incomplete.")
+                setMergeStatus(label("云端合并已确认，本机尚未完全同步。",
+                                     "Cloud merge confirmed; the local refresh is incomplete."),
+                               for: generation)
             }
             await loadPendingReadback(generation: generation)
         }
@@ -352,19 +354,19 @@ struct PortableAccountBackupView: View {
 
     private func loadPendingReadback(generation: UUID) async {
         let available = await cloud.hasPendingPortableMergeReadback(generation: generation)
-        if generation == cloud.sessionGeneration { pendingReadback = available }
+        if isCurrent(generation) { pendingReadback = available }
     }
 
     private func retryReadback() {
         run { generation in
             do {
                 try await cloud.retryPortableMergeReadback(generation: generation)
-                guard generation == cloud.sessionGeneration else { return }
-                mergeStatus = label("已确认的合并已同步到本机。", "The confirmed merge is synced to this device.")
+                setMergeStatus(label("已确认的合并已同步到本机。", "The confirmed merge is synced to this device."),
+                               for: generation)
             } catch {
-                guard generation == cloud.sessionGeneration else { return }
-                mergeStatus = label("仍未完全同步，请稍后重试。未再次提交合并。",
-                                    "Local refresh is still incomplete. Try again later; the merge was not resubmitted.")
+                setMergeStatus(label("仍未完全同步，请稍后重试。未再次提交合并。",
+                                     "Local refresh is still incomplete. Try again later; the merge was not resubmitted."),
+                               for: generation)
             }
             await loadPendingReadback(generation: generation)
         }
@@ -375,6 +377,20 @@ struct PortableAccountBackupView: View {
         exporting = true
     }
 
+    private func isCurrent(_ generation: UUID) -> Bool {
+        cloud.isCurrentGeneration(generation)
+    }
+
+    private func setError(_ message: String, for generation: UUID) {
+        guard isCurrent(generation) else { return }
+        error = message
+    }
+
+    private func setMergeStatus(_ message: String, for generation: UUID) {
+        guard isCurrent(generation) else { return }
+        mergeStatus = message
+    }
+
     private func run(_ work: @escaping @MainActor (UUID) async throws -> Void) {
         let generation = cloud.sessionGeneration
         guard !busy else { return }
@@ -383,9 +399,7 @@ struct PortableAccountBackupView: View {
         Task {
             defer { busy = false }
             do { try await work(generation) }
-            catch {
-                if generation == cloud.sessionGeneration { self.error = error.localizedDescription }
-            }
+            catch { setError(error.localizedDescription, for: generation) }
         }
     }
 

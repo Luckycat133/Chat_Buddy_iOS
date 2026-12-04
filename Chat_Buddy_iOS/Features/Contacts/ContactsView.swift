@@ -209,36 +209,47 @@ public struct ContactsView: View {
         isLoading = true
         defer { isLoading = false }
         guard let myActorId = await app.auth.currentActorId() else {
+            guard app.isCurrentGeneration(generation) else { return }
             error = NSLocalizedString("cloud_contacts_missing_actor", comment: "")
             return
         }
-        guard generation == app.sessionGeneration else { return }
+        guard app.isCurrentGeneration(generation) else { return }
         do {
             try await repository.refresh(myActorId: myActorId)
-            projection = await repository.cachedProjection(myActorId: myActorId)
+            let updated = await repository.cachedProjection(myActorId: myActorId)
+            guard app.isCurrentGeneration(generation) else { return }
+            projection = updated
             error = nil
         } catch {
             // Keep cached contacts visible, but never report a failed
-            // server pull as a successful refresh.
-            projection = await repository.cachedProjection(myActorId: myActorId)
+            // server pull as a successful refresh or leak across sign-out.
+            let cached = await repository.cachedProjection(myActorId: myActorId)
+            guard app.isCurrentGeneration(generation) else { return }
+            projection = cached
             self.error = String(describing: error)
         }
     }
 
     private func decide(entry: ContactsProjection.Entry, accept: Bool) async {
+        let generation = app.sessionGeneration
         do {
             _ = try await app.contacts.decide(requestId: entry.id, accept: accept)
+            guard app.isCurrentGeneration(generation) else { return }
             error = nil
         } catch {
+            guard app.isCurrentGeneration(generation) else { return }
             self.error = String(describing: error)
         }
     }
 
     private func perform(action: ContactsRepository.RelationshipAction, for entry: ContactsProjection.Entry) async {
+        let generation = app.sessionGeneration
         do {
             try await app.contacts.mutateRelationship(relationshipId: entry.id, action: action)
+            guard app.isCurrentGeneration(generation) else { return }
             error = nil
         } catch {
+            guard app.isCurrentGeneration(generation) else { return }
             self.error = String(describing: error)
         }
     }

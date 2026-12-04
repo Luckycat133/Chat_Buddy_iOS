@@ -28,4 +28,14 @@ nonisolated final class JSONPayloadTests: XCTestCase {
             XCTAssertEqual(try decoder.decode(AnyJSON.self, from: encoder.encode(sync)), expected)
         }
     }
+
+    @MainActor
+    func testCanonicalStringHelpersPreserveRawStringsAndSortObjectKeys() throws {
+        XCTAssertNil(try AnyJSON.null.optionalCanonicalStringOrJSON())
+        XCTAssertEqual(try AnyJSON.null.canonicalStringOrJSON(), "null")
+        XCTAssertEqual(try AnyJSON.string(#"{"raw":1}"#).optionalCanonicalStringOrJSON(), #"{"raw":1}"#)
+        let object = AnyJSON.object(["z": .number(1), "a": .bool(true)])
+        XCTAssertEqual(try object.canonicalStringOrJSON(), #"{"a":true,"z":1}"#)
+        XCTAssertEqual(try object.optionalCanonicalStringOrJSON(), #"{"a":true,"z":1}"#)
+    }
 }

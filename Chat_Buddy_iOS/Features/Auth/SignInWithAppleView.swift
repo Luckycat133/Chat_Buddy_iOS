@@ -2,6 +2,12 @@ import SwiftUI
 import AuthenticationServices
 import os
 
+private nonisolated struct AppleSignInExchangeBody: Codable, Sendable {
+    let identityToken: String
+    let authorizationCode: String?
+    let displayName: String
+}
+
 /// Sign in with Apple flow per skill §"Authentication":
 ///   - obtain identity token and authorization code
 ///   - send to `/v1/auth/apple`
@@ -37,17 +43,17 @@ public struct SignInWithAppleView: View {
             }
         }
         .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
-            .disabled(inFlight)
-            .frame(height: 48)
-            .accessibilityLabel("Sign in with Apple")
-            .overlay(alignment: .bottom) {
-                if let error {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                        .padding(.top, 8)
-                }
+        .disabled(inFlight)
+        .frame(height: 48)
+        .accessibilityLabel("Sign in with Apple")
+        .overlay(alignment: .bottom) {
+            if let error {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .padding(.top, 8)
             }
+        }
     }
 
     private func handle(credential: ASAuthorizationAppleIDCredential) async {
@@ -89,39 +95,13 @@ extension CloudAppState {
         displayName: String,
         appleSubject: String? = nil,
     ) async throws {
-        struct Body: Codable {
-            let identityToken: String
-            let authorizationCode: String?
-            let displayName: String
-        }
-        struct Response: Codable {
-            let accessToken: String
-            let accessExpiresAt: Date
-            let refreshToken: String
-            let refreshExpiresAt: Date
-            let accountId: String
-            let actorId: String
-        }
-        let initialGeneration = sessionGeneration
-        let response = try await http.send(
-            APIEndpoint(path: "/v1/auth/apple", requiresAuth: false),
-            method: "POST",
-            body: Body(
+        try await performSignInExchange(
+            endpoint: Endpoints.appleSignIn,
+            body: AppleSignInExchangeBody(
                 identityToken: identityToken,
                 authorizationCode: authorizationCode,
                 displayName: displayName,
             ),
-            as: Response.self,
-        )
-        try await acceptSignIn(
-            AuthTokens(
-                accessToken: response.accessToken,
-                refreshToken: response.refreshToken,
-                accountId: response.accountId,
-                actorId: response.actorId,
-                accessExpiresAt: response.accessExpiresAt,
-            ),
-            generation: initialGeneration,
             appleSubject: appleSubject,
         )
     }

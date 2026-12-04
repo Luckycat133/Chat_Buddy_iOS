@@ -73,4 +73,34 @@ public nonisolated enum AnyJSON: Codable, Sendable, Equatable, Hashable {
             try container.encode(v)
         }
     }
+
+    /// Deterministically encoded UTF-8 JSON bytes with sorted object keys.
+    public func canonicalJSONData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(self)
+    }
+
+    /// Deterministically encoded JSON text (including quoted strings and `null`).
+    public func canonicalJSONString() throws -> String {
+        String(decoding: try canonicalJSONData(), as: UTF8.self)
+    }
+
+    /// Returns scalar strings verbatim and canonicalizes non-string JSON values
+    /// (objects, arrays, numbers, booleans, null) to sorted-key JSON text.
+    public func canonicalStringOrJSON() throws -> String {
+        switch self {
+        case .string(let text):
+            return text
+        default:
+            return try canonicalJSONString()
+        }
+    }
+
+    /// Maps JSON `null` to `nil`, scalar strings verbatim, and structured
+    /// values to canonical JSON text for nullable string-backed cache columns.
+    public func optionalCanonicalStringOrJSON() throws -> String? {
+        if case .null = self { return nil }
+        return try canonicalStringOrJSON()
+    }
 }

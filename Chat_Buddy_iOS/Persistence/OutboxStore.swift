@@ -42,8 +42,6 @@ public final class OutboxStore {
     /// does not need the main actor.
     nonisolated deinit {}
 
-
-
     public init(context: ModelContext) {
         self.context = context
     }
@@ -148,13 +146,13 @@ public final class OutboxStore {
         }
     }
 
-    /// Snapshot pending (queued/failed) mutations as pure values for the
-    /// optimistic-row reducer. `content` is parsed from the stored body;
-    /// the conversation id is parsed from the stored path
-    /// (`/v1/conversations/{id}/messages`).
+    /// Snapshot pending (queued/failed/conflict) mutations as pure values for
+    /// the optimistic-row reducer. `content` is parsed from the shared
+    /// `OutboxMessagePayload`; conversation id comes from `Endpoints`.
     public func pendingSnapshots(accountId: String) -> [OutboxMutationSnapshot] {
-        loadUnsettled(accountId: accountId).map { entry in
-            let body = (try? JSONDecoder().decode(SendMessageBodyShape.self, from: entry.bodyData))
+        let decoder = JSONDecoder()
+        return loadUnsettled(accountId: accountId).map { entry in
+            let body = try? decoder.decode(OutboxMessagePayload.self, from: entry.bodyData)
             return OutboxMutationSnapshot(
                 idempotencyKey: entry.idempotencyKey,
                 conversationId: Self.conversationId(fromPath: entry.path),
@@ -166,16 +164,8 @@ public final class OutboxStore {
         }
     }
 
-    private struct SendMessageBodyShape: Decodable {
-        let clientIdempotencyKey: String
-        let content: String
-    }
-
     static func conversationId(fromPath path: String) -> String {
-        let parts = path.split(separator: "/").map(String.init)
-        guard let idx = parts.firstIndex(of: "conversations"),
-              idx + 1 < parts.count else { return "" }
-        return parts[idx + 1]
+        Endpoints.conversationId(fromMessagePath: path)
     }
 
     public func delete(id: String) {

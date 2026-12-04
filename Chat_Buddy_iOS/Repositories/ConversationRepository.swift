@@ -15,6 +15,8 @@ import os
 ///     outbox; the server deduplicates by `(conversation_id,
 ///     client_idempotency_key)`.
 public actor ConversationRepository {
+    typealias ArchiveReadback = ArchiveReadbackWindow
+
     private let http: HTTPClient
     private let context: ModelContext
     private let outbox: OutboxStore
@@ -94,7 +96,11 @@ public actor ConversationRepository {
         }
     }
 
-    public func listMessages(conversationId: String, cursor: Int? = nil, limit: Int = 50) async throws -> [RemoteMessageDTO] {
+    public func listMessages(
+        conversationId: String,
+        cursor: Int? = nil,
+        limit: Int = ConversationPageCursor.livePageLimit,
+    ) async throws -> [RemoteMessageDTO] {
         struct Response: Codable, Sendable { let items: [RemoteMessageDTO] }
         let response = try await http.get(
             Endpoints.messages(conversationId: conversationId, cursor: cursor, limit: limit),
@@ -103,66 +109,23 @@ public actor ConversationRepository {
         return response.items
     }
 
-    /// Account-cache record of a confirmed server write. It contains no
-    /// archive body, preview token, credentials or message text.
-    struct ArchiveReadback: Codable, Sendable, Equatable {
-        let conversationId: String
-        let start: Int
-        let rebuilt: Bool
-        let observedDeletion: Date?
-        let serverDeletionCutoff: Date?
-        let id: UUID
-    }
-
-    private static let archiveReadbackPrefix = "cloud.archive-readback:"
+    // MARK: Archive merge readback & reconciliation
 
     func retainArchiveReadback(_ receipt: PortableBackupMergeService.Receipt) async throws {
         guard await accountIdProvider() != nil else { throw CancellationError() }
-        let restored = Set(receipt.restoredConversationIds ?? [])
         try await MainActor.run {
-            try self.lifetime?.check()
-            for id in receipt.affectedConversationIds {
-                guard let start = receipt.affectedConversationStarts[id], start >= 0,
-                      UUID(uuidString: id) != nil else { throw URLError(.cannotParseResponse) }
-                let key = Self.archiveReadbackPrefix + id
-                let saved = try self.context.fetch(FetchDescriptor<CachedDeviceSetting>(
-                    predicate: #Predicate { $0.key == key },
-                )).first
-                let prior = try saved.map { try JSONDecoder().decode(ArchiveReadback.self, from: Data($0.value.utf8)) }
-                let rebuilt = restored.contains(id)
-                let observedDeletion = rebuilt
-                    ? try EventApplier.conversationDeletedAt(id, in: self.context)
-                    : prior?.observedDeletion
-                let cutoff = rebuilt ? receipt.restoredAt : prior?.serverDeletionCutoff
-                guard !rebuilt || cutoff != nil else { throw URLError(.cannotParseResponse) }
-                let window = ArchiveReadback(conversationId: id, start: min(start, prior?.start ?? start),
-                    rebuilt: rebuilt || prior?.rebuilt == true, observedDeletion: observedDeletion,
-                    serverDeletionCutoff: cutoff, id: UUID())
-                let value = String(decoding: try JSONEncoder().encode(window), as: UTF8.self)
-                if let saved {
-                    saved.value = value
-                    saved.updatedAt = Date()
-                } else {
-                    self.context.insert(CachedDeviceSetting(key: key, value: value, updatedAt: Date()))
-                }
+            try self.lifetime.performChecked(in: self.context) { context in
+                try ArchiveReadbackStore(context: context).retain(receipt)
             }
-            try self.context.save()
         }
     }
 
     func pendingArchiveReadback() async throws -> [ArchiveReadback] {
         guard await accountIdProvider() != nil else { throw CancellationError() }
         return try await MainActor.run {
-            try self.lifetime?.check()
-            let rows = try self.context.fetch(FetchDescriptor<CachedDeviceSetting>())
-            return try rows.filter { $0.key.hasPrefix(Self.archiveReadbackPrefix) }.map { row in
-                let item = try JSONDecoder().decode(ArchiveReadback.self, from: Data(row.value.utf8))
-                guard UUID(uuidString: item.conversationId) != nil, item.start >= 0,
-                      Self.archiveReadbackPrefix + item.conversationId == row.key else {
-                    throw URLError(.cannotParseResponse)
-                }
-                return item
-            }.sorted { $0.conversationId < $1.conversationId }
+            try self.lifetime.performChecked(in: self.context) { context in
+                try ArchiveReadbackStore(context: context).loadPending()
+            }
         }
     }
 
@@ -171,10 +134,13 @@ public actor ConversationRepository {
         var firstError: (any Error)?
         for window in pending {
             do {
-                try await refreshArchiveMerge(conversationIds: [window.conversationId],
-                    starts: [window.conversationId: window.start], myActorId: myActorId,
+                try await refreshArchiveMerge(
+                    conversationIds: [window.conversationId],
+                    starts: [window.conversationId: window.start],
+                    myActorId: myActorId,
                     restoredConversationIds: window.rebuilt ? [window.conversationId] : [],
-                    retainedWindow: window)
+                    retainedWindow: window,
+                )
             } catch {
                 if firstError == nil { firstError = error }
             }
@@ -193,21 +159,25 @@ public actor ConversationRepository {
     ) async throws {
         try lifetime?.check()
         let restored = Set(restoredConversationIds)
-        guard restored.isSubset(of: Set(conversationIds)) else { throw URLError(.cannotParseResponse) }
+        guard restored.isSubset(of: Set(conversationIds)) else {
+            throw URLError(.cannotParseResponse)
+        }
         let fences = try await MainActor.run {
-            try self.lifetime?.check()
-            return try restored.reduce(into: [String: EventApplier.ArchiveRestoreFence]()) { result, id in
-                let fence = try EventApplier.archiveRestoreFence(conversationId: id, in: self.context)
-                if let retainedWindow {
-                    if let cutoff = retainedWindow.serverDeletionCutoff {
-                        if let active = fence.observedDeletion, active >= cutoff { throw URLError(.cannotParseResponse) }
-                    } else if retainedWindow.observedDeletion != fence.observedDeletion {
-                        throw URLError(.cannotParseResponse)
+            try self.lifetime.performChecked(in: self.context) { context in
+                try restored.reduce(into: [String: EventApplier.ArchiveRestoreFence]()) { result, id in
+                    let fence = try EventApplier.archiveRestoreFence(conversationId: id, in: context)
+                    if let retainedWindow {
+                        try EventApplier.ArchiveRestoreFence.validateDeletionBoundary(
+                            currentDeletion: fence.observedDeletion,
+                            expectedObservedDeletion: retainedWindow.observedDeletion,
+                            serverDeletionCutoff: retainedWindow.serverDeletionCutoff,
+                        )
                     }
+                    result[id] = fence
                 }
-                result[id] = fence
             }
         }
+
         var summaries: [ConversationListItem] = []
         if restored.count < conversationIds.count {
             summaries = try await listConversations()
@@ -216,64 +186,56 @@ public actor ConversationRepository {
             guard restored.count <= 100, restored.allSatisfy({ UUID(uuidString: $0) != nil }) else {
                 throw URLError(.cannotParseResponse)
             }
-            let rebuilt = try await listConversations(endpoint: Endpoints.conversations(archiveRecoveryIDs: Array(restored)))
+            let rebuilt = try await listConversations(
+                endpoint: Endpoints.conversations(archiveRecoveryIDs: Array(restored)),
+            )
             guard Set(rebuilt.map(\.id)) == restored, rebuilt.count == restored.count else {
                 throw URLError(.cannotParseResponse)
             }
             summaries.removeAll { restored.contains($0.id) }
             summaries.append(contentsOf: rebuilt)
         }
-        let limit = 200
+
         for id in conversationIds {
             guard let firstSequence = starts[id] else { throw URLError(.cannotParseResponse) }
             let summary = summaries.first { $0.id == id }
             let fence = fences[id]
-            if fence != nil, summary?.type != "direct" { throw URLError(.cannotParseResponse) }
+            if fence != nil, summary.map({ RemoteConversationType(serverValue: $0.type).isDirect }) != true {
+                throw URLError(.cannotParseResponse)
+            }
 
-            var cursor = firstSequence
-            var finished = false
-            var seen = Set<String>()
-            var rows: [RemoteMessageDTO] = []
+            let cursor = ConversationPageCursor(
+                conversationId: id,
+                startSequence: firstSequence,
+                limit: ConversationPageCursor.restorePageLimit,
+            )
             // Buffer the bounded server window before clearing the old
             // tombstone. A failed later page must not reveal half a restore.
-            for _ in 0..<50 {
+            let lifetime = self.lifetime
+            let checkedRows = try await cursor.collectWindow { pageStart, pageLimit in
                 try lifetime?.check()
-                let page = try await listMessages(conversationId: id, cursor: cursor, limit: limit)
-                let next = try CloudChatViewModel.restorePageCursor(
-                    page, conversationId: id, start: cursor, limit: limit,
+                return try await self.listMessages(
+                    conversationId: id,
+                    cursor: pageStart,
+                    limit: pageLimit,
                 )
-                guard page.allSatisfy({ seen.insert($0.id).inserted }) else {
-                    throw URLError(.cannotParseResponse)
-                }
-                rows.append(contentsOf: page)
-                guard let next else {
-                    finished = true
-                    break
-                }
-                cursor = next
             }
-            guard finished else { throw URLError(.cannotParseResponse) }
-            let checkedRows = rows
             try await MainActor.run {
-                try self.lifetime?.check()
-                let retainedRow: CachedDeviceSetting?
-                if let retainedWindow {
-                    let key = Self.archiveReadbackPrefix + id
-                    retainedRow = try self.context.fetch(FetchDescriptor<CachedDeviceSetting>(
-                        predicate: #Predicate { $0.key == key },
-                    )).first
-                    guard let retainedRow,
-                          try JSONDecoder().decode(ArchiveReadback.self, from: Data(retainedRow.value.utf8)) == retainedWindow else {
-                        throw CancellationError()
+                try self.lifetime.performChecked(in: self.context) { context in
+                    let retainedRow = try retainedWindow.map {
+                        try ArchiveReadbackStore(context: context).verifyUnchanged($0)
                     }
-                } else {
-                    retainedRow = nil
+                    try EventApplier.cacheArchiveMergeRows(
+                        conversationId: id,
+                        summary: summary,
+                        messages: checkedRows,
+                        myActorId: myActorId,
+                        in: context,
+                        restoration: fence,
+                        serverDeletionCutoff: retainedWindow?.serverDeletionCutoff,
+                        completedReadback: retainedRow,
+                    )
                 }
-                try EventApplier.cacheArchiveMergeRows(
-                    conversationId: id, summary: summary, messages: checkedRows,
-                    myActorId: myActorId, in: self.context, restoration: fence,
-                    serverDeletionCutoff: retainedWindow?.serverDeletionCutoff, completedReadback: retainedRow,
-                )
             }
         }
     }
@@ -296,56 +258,59 @@ public actor ConversationRepository {
     /// call. Delta sync (runSync) refreshes the same rows.
     public func cachedConversationList(myActorId: String? = nil) async -> [ConversationListItem] {
         await MainActor.run { () -> [ConversationListItem] in
-            guard self.lifetime?.isActive != false else { return [] }
-            guard let tombstoneSet = try? EventApplier.deletedConversationIDs(in: self.context) else { return [] }
-            let conversations = (try? self.context.fetch(
-                FetchDescriptor<CachedConversation>(
-                    sortBy: [SortDescriptor(\.createdAt, order: .reverse)],
-                ),
-            )) ?? []
-            let messages = (try? self.context.fetch(FetchDescriptor<CachedMessage>())) ?? []
-            let members = (try? self.context.fetch(FetchDescriptor<CachedConversationMember>())) ?? []
-            let actors = (try? self.context.fetch(FetchDescriptor<CachedActor>())) ?? []
-            let actorNames = Dictionary(uniqueKeysWithValues: actors.map { ($0.id, $0.publicName) })
-
-            let myMemberships = Dictionary(
-                members.lazy.filter { $0.actorId == myActorId }.map { ($0.conversationId, $0) },
-                uniquingKeysWith: { first, _ in first },
-            )
-            var activity: [String: CachedConversationActivity] = [:]
-            for message in messages where message.deletedAt == nil {
-                let readThrough = myMemberships[message.conversationId]?.lastReadSequence ?? 0
-                activity[message.conversationId, default: .init()].include(message, readThrough: readThrough)
-            }
-
-            var items: [ConversationListItem] = []
-            for conversation in conversations where !tombstoneSet.contains(conversation.id) {
-                let summary = activity[conversation.id]
-                let last = summary?.latest
-                let myMember = myMemberships[conversation.id]
-                // A successfully rebuilt, server-listed private direct may
-                // legitimately be empty. Never surface unowned empty chats.
-                guard last != nil || (conversation.type == "direct" && myMember?.status == "active") else { continue }
-                let title: String?
-                if conversation.type == "group" {
-                    title = conversation.publicName
-                } else if conversation.type == "hidden_ai_direct" {
-                    continue // never cached, never listed
-                } else {
-                    title = last.flatMap { actorNames[$0.senderActorId] } ?? conversation.publicName
-                }
-                items.append(
-                    ConversationListItem(
-                        id: conversation.id,
-                        type: conversation.type,
-                        publicName: title,
-                        unreadCount: summary?.unreadCount ?? 0,
-                        lastMessagePreview: last?.content,
-                        lastActivityAt: last?.createdAt ?? conversation.createdAt,
+            self.lifetime.readIfActive(in: self.context, fallback: []) { context in
+                guard let tombstoneSet = try? EventApplier.deletedConversationIDs(in: context) else { return [] }
+                let conversations = (try? context.fetch(
+                    FetchDescriptor<CachedConversation>(
+                        sortBy: [SortDescriptor(\.createdAt, order: .reverse)],
                     ),
+                )) ?? []
+                let messages = (try? context.fetch(FetchDescriptor<CachedMessage>())) ?? []
+                let members = (try? context.fetch(FetchDescriptor<CachedConversationMember>())) ?? []
+                let actors = (try? context.fetch(FetchDescriptor<CachedActor>())) ?? []
+                let actorNames = Dictionary(uniqueKeysWithValues: actors.map { ($0.id, $0.publicName) })
+
+                let myMemberships = Dictionary(
+                    members.lazy.filter { $0.actorId == myActorId }.map { ($0.conversationId, $0) },
+                    uniquingKeysWith: { first, _ in first },
                 )
+                var activity: [String: CachedConversationActivity] = [:]
+                for message in messages where message.deletedAt == nil {
+                    let readThrough = myMemberships[message.conversationId]?.lastReadSequence ?? 0
+                    activity[message.conversationId, default: .init()].include(message, readThrough: readThrough)
+                }
+
+                var items: [ConversationListItem] = []
+                for conversation in conversations where !tombstoneSet.contains(conversation.id) {
+                    let summary = activity[conversation.id]
+                    let last = summary?.latest
+                    let myMember = myMemberships[conversation.id]
+                    let kind = RemoteConversationType(serverValue: conversation.type)
+                    // A successfully rebuilt, server-listed private direct may
+                    // legitimately be empty. Never surface unowned empty chats.
+                    guard last != nil || (kind.isDirect && myMember?.status == "active") else { continue }
+                    let title: String?
+                    switch kind {
+                    case .group:
+                        title = conversation.publicName
+                    case .hiddenAiDirect:
+                        continue // never cached, never listed
+                    case .direct, .unknown:
+                        title = last.flatMap { actorNames[$0.senderActorId] } ?? conversation.publicName
+                    }
+                    items.append(
+                        ConversationListItem(
+                            id: conversation.id,
+                            type: conversation.type,
+                            publicName: title,
+                            unreadCount: summary?.unreadCount ?? 0,
+                            lastMessagePreview: last?.content,
+                            lastActivityAt: last?.createdAt ?? conversation.createdAt,
+                        ),
+                    )
+                }
+                return items
             }
-            return items
         }
     }
 
@@ -353,35 +318,23 @@ public actor ConversationRepository {
     /// removed. Renders instantly; network refresh replaces content.
     public func cachedMessages(conversationId: String) async -> [RemoteMessageDTO] {
         await MainActor.run { () -> [RemoteMessageDTO] in
-            guard self.lifetime?.isActive != false else { return [] }
-            // A deleted conversation may still have old message cache rows.
-            // Do not use them as a fallback before an authorized rebuild.
-            do {
-                guard try EventApplier.conversationDeletedAt(conversationId, in: self.context) == nil else { return [] }
-            } catch { return [] }
-            let rows = (try? self.context.fetch(
-                FetchDescriptor<CachedMessage>(
-                    predicate: #Predicate { $0.conversationId == conversationId },
-                    sortBy: [SortDescriptor(\.sequence)],
-                ),
-            )) ?? []
-            return rows.filter { $0.deletedAt == nil }.map { row in
-                RemoteMessageDTO(
-                    id: row.id,
-                    conversationId: row.conversationId,
-                    senderActorId: row.senderActorId,
-                    sequence: row.sequence,
-                    clientIdempotencyKey: row.clientIdempotencyKey,
-                    kind: row.kind,
-                    content: row.content,
-                    structuredPayload: row.structuredPayload,
-                    replyToMessageId: row.replyToMessageId,
-                    burstId: row.burstId,
-                    status: row.status,
-                    createdAt: row.createdAt,
-                    editedAt: row.editedAt,
-                    deletedAt: row.deletedAt,
-                )
+            self.lifetime.readIfActive(in: self.context, fallback: []) { context in
+                // A deleted conversation may still have old message cache rows.
+                // Do not use them as a fallback before an authorized rebuild.
+                do {
+                    guard try EventApplier.conversationDeletedAt(conversationId, in: context) == nil else {
+                        return []
+                    }
+                } catch {
+                    return []
+                }
+                let rows = (try? context.fetch(
+                    FetchDescriptor<CachedMessage>(
+                        predicate: #Predicate { $0.conversationId == conversationId },
+                        sortBy: [SortDescriptor(\.sequence)],
+                    ),
+                )) ?? []
+                return rows.lazy.filter { $0.deletedAt == nil }.map { $0.asRemoteDTO() }
             }
         }
     }
@@ -391,23 +344,24 @@ public actor ConversationRepository {
     /// presentation-only state.
     public func markReadLocally(conversationId: String, myActorId: String) async {
         await MainActor.run {
-            guard self.lifetime?.isActive != false else { return }
-            let members = (try? self.context.fetch(
-                FetchDescriptor<CachedConversationMember>(
-                    predicate: #Predicate { $0.conversationId == conversationId && $0.actorId == myActorId },
-                ),
-            )) ?? []
-            let latest = (try? self.context.fetch(
-                FetchDescriptor<CachedMessage>(
-                    predicate: #Predicate { $0.conversationId == conversationId && $0.deletedAt == nil },
-                    sortBy: [SortDescriptor(\.sequence, order: .reverse)],
-                ),
-            ))?.first?.sequence
-            guard let latest, latest > 0 else { return }
-            for member in members where member.lastReadSequence < latest {
-                member.lastReadSequence = latest
+            self.lifetime.readIfActive(in: self.context, fallback: ()) { context in
+                let members = (try? context.fetch(
+                    FetchDescriptor<CachedConversationMember>(
+                        predicate: #Predicate { $0.conversationId == conversationId && $0.actorId == myActorId },
+                    ),
+                )) ?? []
+                let latest = (try? context.fetch(
+                    FetchDescriptor<CachedMessage>(
+                        predicate: #Predicate { $0.conversationId == conversationId && $0.deletedAt == nil },
+                        sortBy: [SortDescriptor(\.sequence, order: .reverse)],
+                    ),
+                ))?.first?.sequence
+                guard let latest, latest > 0 else { return }
+                for member in members where member.lastReadSequence < latest {
+                    member.lastReadSequence = latest
+                }
+                try? context.save()
             }
-            try? self.context.save()
         }
     }
 
@@ -424,56 +378,37 @@ public actor ConversationRepository {
 
     /// Persist the onboarding conversation into the sync-backed cache
     /// from the REST reads the onboarding flow already performs.
-    ///
-    /// The server creates the Mira conversation during onboarding without
-    /// emitting `world_events` for it, so `/v1/sync` returns empty
-    /// upserts for a brand-new account and the cache-first Chats list
-    /// stays empty. Rows are applied through `EventApplier` — identical
-    /// tables, identity, and idempotency as a real sync envelope — so a
-    /// later authoritative replay is a no-op and pending outbox
-    /// mutations are untouched.
     public func hydrateOnboardingConversation(
         summary: ConversationListItem,
         messages: [RemoteMessageDTO],
         myActorId: String,
     ) async {
         let live = messages.filter { $0.deletedAt == nil }
-        let member = RemoteConversationMemberDTO(
-            id: nil,
+        let member = RemoteConversationMemberDTO.activeMember(
             conversationId: summary.id,
             actorId: myActorId,
-            status: "active",
-            role: "member",
-            invitedByActorId: nil,
-            joinedAt: nil,
-            leftAt: nil,
             lastReadSequence: Self.readThroughSequence(
                 maxMessageSequence: live.map(\.sequence).max() ?? 0,
                 serverUnreadCount: summary.unreadCount,
                 serverCursor: summary.lastReadSequence,
             ),
         )
-        // The REST list row omits sync-only columns (social graph,
-        // creator); synthesized placeholders stand in until the next
-        // authoritative sync upsert fills them.
-        let conversation = RemoteConversationDTO(
+        let conversation = RemoteConversationDTO.restPlaceholder(
             id: summary.id,
-            socialGraphId: "",
             type: summary.type,
             publicName: summary.publicName,
-            createdByActorId: "",
-            status: "active",
             createdAt: live.map(\.createdAt).min() ?? Date(),
         )
         do {
             try await MainActor.run {
-                try self.lifetime?.check()
-                try EventApplier.hydrateOnboardingRows(
-                    conversation: conversation,
-                    messages: messages,
-                    members: [member],
-                    in: self.context,
-                )
+                try self.lifetime.performChecked(in: self.context) { context in
+                    try EventApplier.hydrateOnboardingRows(
+                        conversation: conversation,
+                        messages: messages,
+                        members: [member],
+                        in: context,
+                    )
+                }
             }
         } catch {
             logger.notice(
@@ -518,7 +453,7 @@ public actor ConversationRepository {
         struct Body: Codable, Sendable { let inviteeActorId: String }
         struct Response: Codable, Sendable { let id: String }
         let response = try await http.send(
-            APIEndpoint(path: "/v1/conversations/\(conversationId)/invitations"),
+            Endpoints.groupInvitations(conversationId: conversationId),
             method: "POST",
             body: Body(inviteeActorId: inviteeActorId),
             as: Response.self,
@@ -550,22 +485,23 @@ public actor ConversationRepository {
 
     public func cachedInvitations(conversationId: String) async -> [InvitationRow] {
         await MainActor.run { () -> [InvitationRow] in
-            guard self.lifetime?.isActive != false else { return [] }
-            let invitations = (try? self.context.fetch(
-                FetchDescriptor<CachedGroupInvitation>(
-                    predicate: #Predicate { $0.conversationId == conversationId },
-                ),
-            )) ?? []
-            let actors = (try? self.context.fetch(FetchDescriptor<CachedActor>())) ?? []
-            let names = Dictionary(uniqueKeysWithValues: actors.map { ($0.id, $0.publicName) })
-            return invitations.map {
-                InvitationRow(
-                    id: $0.id,
-                    conversationId: $0.conversationId,
-                    inviteeActorId: $0.inviteeActorId,
-                    inviteeName: names[$0.inviteeActorId] ?? $0.inviteeActorId,
-                    status: $0.status,
-                )
+            self.lifetime.readIfActive(in: self.context, fallback: []) { context in
+                let invitations = (try? context.fetch(
+                    FetchDescriptor<CachedGroupInvitation>(
+                        predicate: #Predicate { $0.conversationId == conversationId },
+                    ),
+                )) ?? []
+                let actors = (try? context.fetch(FetchDescriptor<CachedActor>())) ?? []
+                let names = Dictionary(uniqueKeysWithValues: actors.map { ($0.id, $0.publicName) })
+                return invitations.map {
+                    InvitationRow(
+                        id: $0.id,
+                        conversationId: $0.conversationId,
+                        inviteeActorId: $0.inviteeActorId,
+                        inviteeName: names[$0.inviteeActorId] ?? $0.inviteeActorId,
+                        status: $0.status,
+                    )
+                }
             }
         }
     }
@@ -573,24 +509,24 @@ public actor ConversationRepository {
     /// Cached conversation row (for wizard step 6 / open group check).
     public func cachedConversation(id: String) async -> CachedConversationSnapshot? {
         await MainActor.run { () -> CachedConversationSnapshot? in
-            guard self.lifetime?.isActive != false else { return nil }
-            let row = (try? self.context.fetch(
-                FetchDescriptor<CachedConversation>(predicate: #Predicate { $0.id == id }),
-            ))?.first
-            guard let row else { return nil }
-            let members = (try? self.context.fetch(
-                FetchDescriptor<CachedConversationMember>(
-                    predicate: #Predicate { $0.conversationId == id },
-                ),
-            )) ?? []
-            return CachedConversationSnapshot(
-                id: row.id,
-                type: row.type,
-                publicName: row.publicName,
-                status: row.status,
-                memberCount: members.filter { $0.status == "active" }.count,
-                deletedAt: nil,
-            )
+            self.lifetime.readIfActive(in: self.context, fallback: nil) { context in
+                guard let row = try? EventApplier.fetchConversation(id: id, in: context) else {
+                    return nil
+                }
+                let members = (try? context.fetch(
+                    FetchDescriptor<CachedConversationMember>(
+                        predicate: #Predicate { $0.conversationId == id },
+                    ),
+                )) ?? []
+                return CachedConversationSnapshot(
+                    id: row.id,
+                    type: row.type,
+                    publicName: row.publicName,
+                    status: row.status,
+                    memberCount: members.filter { $0.status == "active" }.count,
+                    deletedAt: nil,
+                )
+            }
         }
     }
 
@@ -610,22 +546,27 @@ public actor ConversationRepository {
         replyToMessageId: String? = nil,
     ) async throws -> String {
         let idempotencyKey = UUID().uuidString
-        let payload = SendMessageBody(
+        let payload = OutboxMessagePayload(
             clientIdempotencyKey: idempotencyKey,
             content: content,
             replyToMessageId: replyToMessageId,
         )
         let body = try JSONEncoder().encode(payload)
         let accountId = try await requiredAccountId()
+        let endpoint = Endpoints.sendMessage(
+            conversationId: conversationId,
+            idempotencyKey: idempotencyKey,
+        )
         try await MainActor.run {
-            try self.lifetime?.check()
-            try self.outbox.enqueue(
-                accountId: accountId,
-                method: "POST",
-                path: "/v1/conversations/\(conversationId)/messages",
-                idempotencyKey: idempotencyKey,
-                body: body,
-            )
+            try self.lifetime.performChecked(in: self.context) { _ in
+                try self.outbox.enqueue(
+                    accountId: accountId,
+                    method: "POST",
+                    path: endpoint.path,
+                    idempotencyKey: idempotencyKey,
+                    body: body,
+                )
+            }
         }
         return idempotencyKey
     }
@@ -648,7 +589,11 @@ public actor ConversationRepository {
 
     public func flushOutbox() async throws -> [SendResult] {
         guard let accountId = await accountIdProvider() else { return [] }
-        let pending = await MainActor.run { outbox.loadPending(accountId: accountId) }
+        let pending = await MainActor.run {
+            lifetime.readIfActive(in: context, fallback: []) { _ in
+                outbox.loadPending(accountId: accountId)
+            }
+        }
         var results: [SendResult] = []
         for entry in pending {
             let result = try await flushOne(
@@ -693,15 +638,17 @@ public actor ConversationRepository {
     private func flushOne(accountId: String, idempotencyKey: String) async throws -> SendResult {
         try lifetime?.check()
         let entry = await MainActor.run { () -> OutboxStore.Mutation? in
-            guard self.lifetime?.isActive != false else { return nil }
-            return self.outbox.loadPending(accountId: accountId).first(where: { $0.idempotencyKey == idempotencyKey })
+            self.lifetime.readIfActive(in: self.context, fallback: nil) { _ in
+                self.outbox.loadPending(accountId: accountId).first { $0.idempotencyKey == idempotencyKey }
+            }
         }
-        guard let entry = entry else {
+        guard let entry else {
             return SendResult(accepted: false, conflict: false, messageId: nil, sequence: nil)
         }
         try await MainActor.run {
-            try self.lifetime?.check()
-            self.outbox.markSending(id: entry.id)
+            try self.lifetime.performChecked(in: self.context) { _ in
+                self.outbox.markSending(id: entry.id)
+            }
         }
         do {
             struct Response: Codable, Sendable {
@@ -709,7 +656,7 @@ public actor ConversationRepository {
                 let sequence: Int
             }
             let endpoint = Endpoints.sendMessage(
-                conversationId: extractConversationId(from: entry.path),
+                conversationId: Endpoints.conversationId(fromMessagePath: entry.path),
                 idempotencyKey: entry.idempotencyKey,
             )
             let response = try await http.sendJSON(
@@ -719,8 +666,9 @@ public actor ConversationRepository {
                 as: Response.self,
             )
             try await MainActor.run {
-                try self.lifetime?.check()
-                self.outbox.markAccepted(id: entry.id)
+                try self.lifetime.performChecked(in: self.context) { _ in
+                    self.outbox.markAccepted(id: entry.id)
+                }
             }
             return SendResult(
                 accepted: true,
@@ -730,32 +678,17 @@ public actor ConversationRepository {
             )
         } catch let error as APIError where error.isConflict {
             try await MainActor.run {
-                try self.lifetime?.check()
-                self.outbox.markConflict(id: entry.id)
+                try self.lifetime.performChecked(in: self.context) { _ in
+                    self.outbox.markConflict(id: entry.id)
+                }
             }
             return SendResult(accepted: false, conflict: true, messageId: nil, sequence: nil)
         } catch {
             await MainActor.run {
-                guard self.lifetime?.isActive != false else { return }
+                guard self.lifetime.isScopeActive else { return }
                 self.outbox.markFailed(id: entry.id, error: String(describing: error))
             }
             throw error
         }
     }
-
-    private func extractConversationId(from path: String) -> String {
-        // /v1/conversations/{conversationId}/messages
-        let parts = path.split(separator: "/")
-        guard let idx = parts.firstIndex(of: "conversations"),
-              idx + 1 < parts.count else {
-            return ""
-        }
-        return String(parts[idx + 1])
-    }
-}
-
-private struct SendMessageBody: Codable {
-    let clientIdempotencyKey: String
-    let content: String
-    let replyToMessageId: String?
 }

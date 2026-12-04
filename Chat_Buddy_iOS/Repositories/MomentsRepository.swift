@@ -3,12 +3,12 @@ import SwiftData
 
 /// Wire DTO for one moments page. Optional members stay forward
 /// compatible with servers that omit interactions/media on list routes.
-struct MomentsPageResponse: Codable, Sendable {
+nonisolated struct MomentsPageResponse: Codable, Sendable {
     let items: [MomentPageDTO]
     let nextCursor: String?
 }
 
-struct MomentPageDTO: Codable, Sendable {
+nonisolated struct MomentPageDTO: Codable, Sendable {
     let id: String
     let actorId: String
     let content: String
@@ -18,11 +18,11 @@ struct MomentPageDTO: Codable, Sendable {
     let interactions: [MomentInteractionDTO]?
 }
 
-struct MomentAssetDTO: Codable, Sendable {
+nonisolated struct MomentAssetDTO: Codable, Sendable {
     let assetId: String
 }
 
-struct MomentInteractionDTO: Codable, Sendable {
+nonisolated struct MomentInteractionDTO: Codable, Sendable {
     let id: String
     let actorId: String
     let type: String
@@ -85,21 +85,21 @@ public actor MomentsRepository {
 
     // MARK: Feed
 
-    /// Fetch one feed page from the server, upsert into cache, then
-    /// return the merged cached page. `cursor == nil` = first page.
+    /// Fetch one feed page from the server, upsert into cache, and resolve
+    /// actor display projections in a single main-actor pass.
     public func list(cursor: String? = nil, limit: Int = 20) async throws -> FeedPage {
         let response = try await http.get(
             Endpoints.moments(cursor: cursor, limit: limit),
             as: MomentsPageResponse.self,
         )
-        let actorNames = await cachedActorNames()
-        let actorTypes = await cachedActorTypes()
-        try await MainActor.run {
-            try self.lifetime?.check()
-            for dto in response.items {
-                Self.upsertMoment(dto, in: self.context)
+        let actorIndex = try await MainActor.run { () -> [String: ActorBrief] in
+            try self.lifetime.performChecked(in: self.context) { context in
+                for dto in response.items {
+                    Self.upsertMoment(dto, in: context)
+                }
+                try? context.save()
+                return Self.fetchActorIndex(in: context)
             }
-            try? self.context.save()
         }
         let items = response.items.map { dto -> MomentItem in
             let interactions = dto.interactions ?? []
@@ -108,7 +108,7 @@ public actor MomentsRepository {
                 .map {
                     MomentItem.CommentRow(
                         id: $0.id,
-                        actorName: actorNames[$0.actorId] ?? $0.actorId,
+                        actorName: actorIndex[$0.actorId]?.publicName ?? $0.actorId,
                         content: $0.content ?? "",
                         createdAt: $0.createdAt,
                     )
@@ -117,11 +117,12 @@ public actor MomentsRepository {
                 grouping: interactions.filter { $0.type == "reaction" },
                 by: { $0.actorId },
             )
+            let actor = actorIndex[dto.actorId]
             return MomentItem(
                 id: dto.id,
                 actorId: dto.actorId,
-                actorName: actorNames[dto.actorId] ?? dto.actorId,
-                isCharacter: actorTypes[dto.actorId] == "character",
+                actorName: actor?.publicName ?? dto.actorId,
+                isCharacter: actor?.isCharacter ?? false,
                 content: dto.content,
                 audiencePolicy: dto.audiencePolicy,
                 createdAt: dto.createdAt,
@@ -130,7 +131,9 @@ public actor MomentsRepository {
                     MomentItem.ReactionSummary(
                         kind: "reaction",
                         count: reactions.count,
-                        includesMe: reactions.values.contains { $0.contains { $0.actorId.contains("00000000-") } },
+                        includesMe: reactions.values.contains {
+                            $0.contains { RemoteActorIdentity.isHumanReactionActorId($0.actorId) }
+                        },
                     ),
                 ],
                 comments: comments,
@@ -142,48 +145,51 @@ public actor MomentsRepository {
     /// Cache-first feed read: render what we have, no network.
     public func cachedFeed() async -> [MomentItem] {
         await MainActor.run { () -> [MomentItem] in
-            guard self.lifetime?.isActive != false else { return [] }
-            let moments = (try? self.context.fetch(
-                FetchDescriptor<CachedMoment>(
-                    sortBy: [SortDescriptor(\.createdAt, order: .reverse)],
-                ),
-            )) ?? []
-            let interactions = (try? self.context.fetch(FetchDescriptor<CachedMomentInteraction>())) ?? []
-            let actors = (try? self.context.fetch(FetchDescriptor<CachedActor>())) ?? []
-            let names = Dictionary(uniqueKeysWithValues: actors.map { ($0.id, $0.publicName) })
-            let types = Dictionary(uniqueKeysWithValues: actors.map { ($0.id, $0.type) })
-            return moments.compactMap { moment in
-                guard moment.deletedAt == nil else { return nil }
-                let mine = interactions.filter { $0.momentId == moment.id }
-                let comments = mine
-                    .filter { $0.type == "comment" || $0.type == "reply" }
-                    .map {
-                        MomentItem.CommentRow(
-                            id: $0.id,
-                            actorName: names[$0.actorId] ?? $0.actorId,
-                            content: $0.content ?? "",
-                            createdAt: $0.createdAt,
-                        )
-                    }
-                let reactionRows = mine.filter { $0.type == "reaction" }
-                return MomentItem(
-                    id: moment.id,
-                    actorId: moment.actorId,
-                    actorName: names[moment.actorId] ?? moment.actorId,
-                    isCharacter: types[moment.actorId] == "character",
-                    content: moment.content,
-                    audiencePolicy: moment.audiencePolicy,
-                    createdAt: moment.createdAt,
-                    mediaAssets: [],
-                    reactions: [
-                        MomentItem.ReactionSummary(
-                            kind: "reaction",
-                            count: reactionRows.count,
-                            includesMe: reactionRows.contains { $0.actorId.contains("00000000-") },
-                        ),
-                    ],
-                    comments: comments,
-                )
+            self.lifetime.readIfActive(in: self.context, fallback: []) { context in
+                let moments = (try? context.fetch(
+                    FetchDescriptor<CachedMoment>(
+                        sortBy: [SortDescriptor(\.createdAt, order: .reverse)],
+                    ),
+                )) ?? []
+                let interactions = (try? context.fetch(FetchDescriptor<CachedMomentInteraction>())) ?? []
+                let interactionsByMoment = Dictionary(grouping: interactions, by: \.momentId)
+                let actorIndex = Self.fetchActorIndex(in: context)
+                return moments.compactMap { moment in
+                    guard moment.deletedAt == nil else { return nil }
+                    let mine = interactionsByMoment[moment.id] ?? []
+                    let comments = mine
+                        .filter { $0.type == "comment" || $0.type == "reply" }
+                        .map {
+                            MomentItem.CommentRow(
+                                id: $0.id,
+                                actorName: actorIndex[$0.actorId]?.publicName ?? $0.actorId,
+                                content: $0.content ?? "",
+                                createdAt: $0.createdAt,
+                            )
+                        }
+                    let reactionRows = mine.filter { $0.type == "reaction" }
+                    let actor = actorIndex[moment.actorId]
+                    return MomentItem(
+                        id: moment.id,
+                        actorId: moment.actorId,
+                        actorName: actor?.publicName ?? moment.actorId,
+                        isCharacter: actor?.isCharacter ?? false,
+                        content: moment.content,
+                        audiencePolicy: moment.audiencePolicy,
+                        createdAt: moment.createdAt,
+                        mediaAssets: [],
+                        reactions: [
+                            MomentItem.ReactionSummary(
+                                kind: "reaction",
+                                count: reactionRows.count,
+                                includesMe: reactionRows.contains {
+                                    RemoteActorIdentity.isHumanReactionActorId($0.actorId)
+                                },
+                            ),
+                        ],
+                        comments: comments,
+                    )
+                }
             }
         }
     }
@@ -214,20 +220,21 @@ public actor MomentsRepository {
         )
         if let me = await myActorId() {
             try await MainActor.run {
-                try self.lifetime?.check()
-                Self.upsertInteraction(
-                    CachedMomentInteraction(
-                        id: response.id,
-                        momentId: momentId,
-                        actorId: me,
-                        type: type,
-                        content: content,
-                        parentInteractionId: nil,
-                        createdAt: Date(),
-                    ),
-                    in: self.context,
-                )
-                try? self.context.save()
+                try self.lifetime.performChecked(in: self.context) { context in
+                    Self.upsertInteraction(
+                        CachedMomentInteraction(
+                            id: response.id,
+                            momentId: momentId,
+                            actorId: me,
+                            type: type,
+                            content: content,
+                            parentInteractionId: nil,
+                            createdAt: Date(),
+                        ),
+                        in: context,
+                    )
+                    try? context.save()
+                }
             }
         }
         return response.id
@@ -248,12 +255,13 @@ public actor MomentsRepository {
             as: Response.self,
         )
         try await MainActor.run {
-            try self.lifetime?.check()
-            let rows = (try? self.context.fetch(
-                FetchDescriptor<CachedMoment>(predicate: #Predicate { $0.id == momentId }),
-            )) ?? []
-            for row in rows { row.deletedAt = Date() }
-            try? self.context.save()
+            try self.lifetime.performChecked(in: self.context) { context in
+                let rows = (try? context.fetch(
+                    FetchDescriptor<CachedMoment>(predicate: #Predicate { $0.id == momentId }),
+                )) ?? []
+                for row in rows { row.deletedAt = Date() }
+                try? context.save()
+            }
         }
     }
 
@@ -295,24 +303,24 @@ public actor MomentsRepository {
 
     // MARK: Private
 
-    private func cachedActorNames() async -> [String: String] {
-        await MainActor.run { () -> [String: String] in
-            guard self.lifetime?.isActive != false else { return [:] }
-            let actors = (try? self.context.fetch(FetchDescriptor<CachedActor>())) ?? []
-            return Dictionary(uniqueKeysWithValues: actors.map { ($0.id, $0.publicName) })
-        }
-    }
-
-    private func cachedActorTypes() async -> [String: String] {
-        await MainActor.run { () -> [String: String] in
-            guard self.lifetime?.isActive != false else { return [:] }
-            let actors = (try? self.context.fetch(FetchDescriptor<CachedActor>())) ?? []
-            return Dictionary(uniqueKeysWithValues: actors.map { ($0.id, $0.type) })
-        }
-    }
-
     private func myActorId() async -> String? {
         nil // actor id comes from AuthSession at the view-model layer
+    }
+
+    @MainActor
+    private static func fetchActorIndex(in context: ModelContext) -> [String: ActorBrief] {
+        let actors = (try? context.fetch(FetchDescriptor<CachedActor>())) ?? []
+        return Dictionary(
+            uniqueKeysWithValues: actors.map {
+                (
+                    $0.id,
+                    ActorBrief(
+                        publicName: $0.publicName,
+                        isCharacter: RemoteActorType(serverValue: $0.type).isCharacter,
+                    ),
+                )
+            },
+        )
     }
 
     @MainActor
@@ -341,9 +349,10 @@ public actor MomentsRepository {
 
     @MainActor
     private static func upsertInteraction(_ row: CachedMomentInteraction, in context: ModelContext) {
+        let targetId = row.id
         let existing = try? context.fetch(
-            FetchDescriptor<CachedMomentInteraction>(),
-        ).first { $0.id == row.id }
+            FetchDescriptor<CachedMomentInteraction>(predicate: #Predicate { $0.id == targetId }),
+        ).first
         if existing == nil {
             context.insert(row)
         }
