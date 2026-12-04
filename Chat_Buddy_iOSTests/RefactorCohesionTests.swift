@@ -344,9 +344,9 @@ final class RefactorCohesionTests: XCTestCase {
     func testOnboardingPayloadAndConcurrentInMemoryContainersStayIsolated() throws {
         let incomplete = OnboardingStatePayload(state: "in_progress", step: 2, awaitingUser: true)
         let completed = OnboardingStatePayload(state: "complete")
-        XCTAssertTrue(incomplete.shouldResume)
-        XCTAssertFalse(completed.shouldResume)
-        XCTAssertEqual(completed.parsedState, .complete)
+        XCTAssertTrue(OnboardingGate.shouldResumeOnboarding(incomplete))
+        XCTAssertFalse(OnboardingGate.shouldResumeOnboarding(completed))
+        XCTAssertEqual(OnboardingGate.parse(completed), .complete)
 
         let first = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
         let second = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)

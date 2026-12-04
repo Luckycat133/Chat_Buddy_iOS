@@ -26,19 +26,11 @@ public nonisolated struct OnboardingStatePayload: Codable, Sendable, Equatable {
         self.conversationId = conversationId
         self.facts = facts
     }
-
-    public var parsedState: OnboardingGate.ServerState {
-        OnboardingGate.ServerState.parse(state, step: step, awaitingUser: awaitingUser)
-    }
-
-    public var shouldResume: Bool {
-        OnboardingGate.shouldResumeOnboarding(parsedState)
-    }
 }
 
 /// Server-driven onboarding state machine. The UI never decides when
 /// onboarding is complete — it follows `/v1/onboarding` state.
-public nonisolated enum OnboardingGate {
+public enum OnboardingGate {
     public enum ServerState: Equatable, Sendable {
         case notStarted
         case inProgress(step: Int?, awaitingUser: Bool)
@@ -57,6 +49,14 @@ public nonisolated enum OnboardingGate {
                 return .unknown
             }
         }
+    }
+
+    public static func parse(_ payload: OnboardingStatePayload) -> ServerState {
+        ServerState.parse(payload.state, step: payload.step, awaitingUser: payload.awaitingUser)
+    }
+
+    public static func shouldResumeOnboarding(_ payload: OnboardingStatePayload) -> Bool {
+        shouldResumeOnboarding(parse(payload))
     }
 
     /// Whether the app should re-enter the Mira conversation instead of

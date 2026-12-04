@@ -9,33 +9,33 @@ nonisolated struct VerifiedArchiveConversationWindow: Sendable {
     let messages: [RemoteMessageDTO]
 }
 
-/// Pure `Sendable` network-window collector for confirmed archive merges.
+/// `@MainActor` network-window collector for confirmed archive merges.
 /// Buffers all recovery summaries and bounded message pages before handing
-/// verified payloads back to `@MainActor` `ArchiveMergeApplier`.
-nonisolated enum ArchiveMergeReconciler {
+/// verified payloads to `ArchiveMergeApplier`.
+@MainActor
+enum ArchiveMergeReconciler {
     static let maxRecoveryConversations = 100
 
     static func collectVerifiedWindows(
+        repository: ConversationRepository,
         conversationIds: [String],
         starts: [String: Int],
         restored: Set<String>,
         fences: [String: ConversationRestoreFence],
         lifetime: CloudAccountLifetime?,
-        fetchSummaries: @Sendable (APIEndpoint) async throws -> [ConversationRepository.ConversationListItem],
-        fetchMessages: @Sendable (String, Int, Int) async throws -> [RemoteMessageDTO],
     ) async throws -> [VerifiedArchiveConversationWindow] {
         try lifetime?.check()
         var summaries: [ConversationRepository.ConversationListItem] = []
         if restored.count < conversationIds.count {
-            summaries = try await fetchSummaries(Endpoints.conversations)
+            summaries = try await repository.listConversations(endpoint: Endpoints.conversations)
         }
         if !restored.isEmpty {
             guard restored.count <= maxRecoveryConversations,
                   restored.allSatisfy({ UUID(uuidString: $0) != nil }) else {
                 throw URLError(.cannotParseResponse)
             }
-            let rebuilt = try await fetchSummaries(
-                Endpoints.conversations(archiveRecoveryIDs: Array(restored)),
+            let rebuilt = try await repository.listConversations(
+                endpoint: Endpoints.conversations(archiveRecoveryIDs: Array(restored)),
             )
             guard Set(rebuilt.map(\.id)) == restored, rebuilt.count == restored.count else {
                 throw URLError(.cannotParseResponse)
@@ -62,7 +62,11 @@ nonisolated enum ArchiveMergeReconciler {
             )
             let rows = try await cursor.collectWindow { pageStart, pageLimit in
                 try lifetime?.check()
-                return try await fetchMessages(id, pageStart, pageLimit)
+                return try await repository.listMessages(
+                    conversationId: id,
+                    cursor: pageStart,
+                    limit: pageLimit,
+                )
             }
             verified.append(
                 VerifiedArchiveConversationWindow(

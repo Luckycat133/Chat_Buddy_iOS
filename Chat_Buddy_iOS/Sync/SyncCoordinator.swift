@@ -84,8 +84,8 @@ public actor SyncCoordinator {
 
     private func cursor(for accountId: String) async -> String? {
         await MainActor.run {
-            lifetime.ifActive(fallback: nil) {
-                cursorStore.readCursor(accountId: accountId)
+            self.lifetime.ifActive(fallback: nil) {
+                self.cursorStore.readCursor(accountId: accountId)
             }
         }
     }
@@ -95,8 +95,8 @@ public actor SyncCoordinator {
     /// suspension can split `pendingIdempotencyKeys` from outbox reconciliation.
     private func apply(envelope: ServerEnvelope, accountId: String) async throws {
         try await MainActor.run {
-            try lifetime.performChecked(in: context) { context in
-                let pendingEntries = outbox.loadUnsettled(accountId: accountId)
+            try self.lifetime.performChecked(in: self.context) { context in
+                let pendingEntries = self.outbox.loadUnsettled(accountId: accountId)
                 let pendingKeys = Set(pendingEntries.map(\.idempotencyKey))
                 let result = try EventApplier.apply(
                     envelope: envelope,
@@ -105,10 +105,10 @@ public actor SyncCoordinator {
                 )
                 if !result.reconciledIdempotencyKeys.isEmpty {
                     for entry in pendingEntries where result.reconciledIdempotencyKeys.contains(entry.idempotencyKey) {
-                        outbox.markAccepted(id: entry.id)
+                        self.outbox.markAccepted(id: entry.id)
                     }
                 }
-                cursorStore.writeCursor(accountId: accountId, cursor: envelope.cursor)
+                self.cursorStore.writeCursor(accountId: accountId, cursor: envelope.cursor)
             }
         }
     }

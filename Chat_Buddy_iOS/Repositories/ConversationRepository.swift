@@ -2,18 +2,18 @@ import Foundation
 import SwiftData
 import os
 
-private nonisolated struct ConversationListWireResponse: Codable, Sendable {
-    struct Item: Codable, Sendable {
-        let id: String
-        let type: String
-        let publicName: String?
-        let unreadCount: Int?
-        let lastReadSequence: Int?
-        let lastMessagePreview: String?
-        let createdAt: Date
-    }
+private nonisolated struct ConversationListWireItem: Codable, Sendable {
+    let id: String
+    let type: String
+    let publicName: String?
+    let unreadCount: Int?
+    let lastReadSequence: Int?
+    let lastMessagePreview: String?
+    let createdAt: Date
+}
 
-    let items: [Item]
+private nonisolated struct ConversationListWireResponse: Codable, Sendable {
+    let items: [ConversationListWireItem]
 }
 
 private nonisolated struct MessageListWireResponse: Codable, Sendable {
@@ -64,7 +64,7 @@ public actor ConversationRepository {
 
     private let http: HTTPClient
     private let context: ModelContext
-    private let outboxTransport: ConversationOutboxTransport
+    private let outbox: OutboxStore
     private let accountIdProvider: @Sendable () async -> String?
     private let lifetime: CloudAccountLifetime?
     private let logger = CloudLogger.sync
@@ -78,14 +78,9 @@ public actor ConversationRepository {
     ) {
         self.http = http
         self.context = context
+        self.outbox = outbox
         self.accountIdProvider = accountIdProvider
         self.lifetime = lifetime
-        self.outboxTransport = ConversationOutboxTransport(
-            http: http,
-            outbox: outbox,
-            accountIdProvider: accountIdProvider,
-            lifetime: lifetime,
-        )
     }
 
     public struct ConversationListItem: Sendable, Equatable, Identifiable {
@@ -142,7 +137,7 @@ public actor ConversationRepository {
         try await listConversations(endpoint: Endpoints.conversations)
     }
 
-    private func listConversations(endpoint: APIEndpoint) async throws -> [ConversationListItem] {
+    func listConversations(endpoint: APIEndpoint) async throws -> [ConversationListItem] {
         let response = try await http.get(endpoint, as: ConversationListWireResponse.self)
         return response.items.map {
             ConversationListItem(
@@ -269,15 +264,12 @@ public actor ConversationRepository {
             }
         }
         let windows = try await ArchiveMergeReconciler.collectVerifiedWindows(
+            repository: self,
             conversationIds: conversationIds,
             starts: starts,
             restored: restored,
             fences: fences,
             lifetime: lifetime,
-            fetchSummaries: { endpoint in try await self.listConversations(endpoint: endpoint) },
-            fetchMessages: { id, start, limit in
-                try await self.listMessages(conversationId: id, cursor: start, limit: limit)
-            },
         )
         for window in windows {
             try await MainActor.run {
@@ -400,7 +392,11 @@ public actor ConversationRepository {
         content: String,
         replyToMessageId: String? = nil,
     ) async throws -> String {
-        try await outboxTransport.enqueueMessage(
+        try await ConversationOutboxTransport.enqueueMessage(
+            http: http,
+            outbox: outbox,
+            accountIdProvider: accountIdProvider,
+            lifetime: lifetime,
             conversationId: conversationId,
             content: content,
             replyToMessageId: replyToMessageId,
@@ -412,7 +408,11 @@ public actor ConversationRepository {
         content: String,
         replyToMessageId: String? = nil,
     ) async throws -> SendResult {
-        try await outboxTransport.sendMessage(
+        try await ConversationOutboxTransport.sendMessage(
+            http: http,
+            outbox: outbox,
+            accountIdProvider: accountIdProvider,
+            lifetime: lifetime,
             conversationId: conversationId,
             content: content,
             replyToMessageId: replyToMessageId,
@@ -420,10 +420,21 @@ public actor ConversationRepository {
     }
 
     public func flushOutbox() async throws -> [SendResult] {
-        try await outboxTransport.flushOutbox()
+        try await ConversationOutboxTransport.flushOutbox(
+            http: http,
+            outbox: outbox,
+            accountIdProvider: accountIdProvider,
+            lifetime: lifetime,
+        )
     }
 
     public func flushOne(idempotencyKey: String) async throws -> SendResult {
-        try await outboxTransport.flushOne(idempotencyKey: idempotencyKey)
+        try await ConversationOutboxTransport.flushOne(
+            http: http,
+            outbox: outbox,
+            accountIdProvider: accountIdProvider,
+            lifetime: lifetime,
+            idempotencyKey: idempotencyKey,
+        )
     }
 }

@@ -102,7 +102,7 @@ public struct OnboardingChatView: View {
                 as: OnboardingStatePayload.self,
             )
             serverState = state
-            if !state.shouldResume {
+            if !OnboardingGate.shouldResumeOnboarding(state) {
                 completedOnboarding = true
                 app.transition(to: .ready)
                 return
@@ -252,7 +252,7 @@ public struct OnboardingChatView: View {
             Endpoints.onboardingState,
             as: OnboardingStatePayload.self,
         ) {
-            if state.parsedState == .complete {
+            if OnboardingGate.parse(state) == .complete {
                 completedOnboarding = true
                 app.transition(to: .ready)
             }

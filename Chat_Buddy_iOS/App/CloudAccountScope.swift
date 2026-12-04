@@ -186,7 +186,7 @@ struct CloudAccountScope {
     func resolvePostSyncStage() async throws -> CloudAppState.BootStage {
         let resume = try await http.get(Endpoints.onboardingState, as: OnboardingStatePayload.self)
         try lifetime.check()
-        return resume.shouldResume ? .onboarding : .ready
+        return OnboardingGate.shouldResumeOnboarding(resume) ? .onboarding : .ready
     }
 
     func requestAccountDeletion() async -> Bool {
