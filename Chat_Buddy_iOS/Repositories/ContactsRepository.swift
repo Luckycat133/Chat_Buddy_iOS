@@ -30,25 +30,9 @@ public actor ContactsRepository {
             ) { context in
                 let requests = (try? context.fetch(FetchDescriptor<CachedFriendRequest>())) ?? []
                 let relationships = (try? context.fetch(FetchDescriptor<CachedRelationship>())) ?? []
-                let actors = (try? context.fetch(FetchDescriptor<CachedActor>())) ?? []
                 let conversations = (try? context.fetch(FetchDescriptor<CachedConversation>())) ?? []
-                let members = (try? context.fetch(FetchDescriptor<CachedConversationMember>())) ?? []
-
-                let actorBriefs = Dictionary(
-                    uniqueKeysWithValues: actors.map {
-                        (
-                            $0.id,
-                            ActorBrief(
-                                publicName: $0.publicName,
-                                isCharacter: RemoteActorType(serverValue: $0.type).isCharacter,
-                            ),
-                        )
-                    },
-                )
-                let memberCounts = Dictionary(
-                    grouping: members.filter { $0.status == "active" },
-                    by: { $0.conversationId },
-                ).mapValues(\.count)
+                let actorBriefs = ConversationCacheQueries.actorBriefsById(in: context)
+                let memberCounts = ConversationCacheQueries.activeMemberCounts(in: context)
 
                 return ContactsClassifier.project(
                     requests: requests.map {
@@ -98,7 +82,7 @@ public actor ContactsRepository {
         try await MainActor.run {
             try self.lifetime.performChecked(in: self.context) { context in
                 for dto in actors.items {
-                    let existing = try? EventApplier.fetchActor(id: dto.id, in: context)
+                    let existing = try? CachedEntityStore.fetchActor(id: dto.id, in: context)
                     EventApplier.applyActor(dto, existing: existing, preserveMissingGraph: true, in: context)
                 }
                 try context.save()
@@ -114,7 +98,7 @@ public actor ContactsRepository {
             try await MainActor.run {
                 try self.lifetime.performChecked(in: self.context) { context in
                     for dto in requests.items {
-                        let existing = try? EventApplier.fetchFriendRequest(id: dto.id, in: context)
+                        let existing = try? CachedEntityStore.fetchFriendRequest(id: dto.id, in: context)
                         EventApplier.applyFriendRequest(dto, existing: existing, in: context)
                     }
                     try context.save()
@@ -131,7 +115,7 @@ public actor ContactsRepository {
             try await MainActor.run {
                 try self.lifetime.performChecked(in: self.context) { context in
                     for dto in relationships.items {
-                        let existing = try? EventApplier.fetchRelationship(id: dto.id, in: context)
+                        let existing = try? CachedEntityStore.fetchRelationship(id: dto.id, in: context)
                         EventApplier.applyRelationship(dto, existing: existing, in: context)
                     }
                     try context.save()

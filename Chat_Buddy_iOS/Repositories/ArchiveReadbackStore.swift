@@ -32,7 +32,7 @@ struct ArchiveReadbackStore {
             let prior = try saved.map { try decodeWindow(from: $0) }
             let rebuilt = restored.contains(id)
             let observedDeletion = rebuilt
-                ? try EventApplier.conversationDeletedAt(id, in: context)
+                ? try SyncTombstoneBook.conversationDeletedAt(id, in: context)
                 : prior?.observedDeletion
             let cutoff = rebuilt ? receipt.restoredAt : prior?.serverDeletionCutoff
             guard !rebuilt || cutoff != nil else {

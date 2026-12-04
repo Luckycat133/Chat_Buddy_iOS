@@ -36,7 +36,7 @@ public actor ActorRepository {
             try await MainActor.run {
                 try self.lifetime.performChecked(in: self.context) { context in
                     for dto in remote.items {
-                        let existing = try? EventApplier.fetchActor(id: dto.id, in: context)
+                        let existing = try? CachedEntityStore.fetchActor(id: dto.id, in: context)
                         EventApplier.applyActor(dto, existing: existing, in: context)
                     }
                     try? context.save()
@@ -55,7 +55,7 @@ public actor ActorRepository {
     public func fetchActor(id: String) async throws -> CachedActor {
         let cached = try await MainActor.run { () -> CachedActor? in
             try self.lifetime.performChecked(in: self.context) { context in
-                try? EventApplier.fetchActor(id: id, in: context)
+                try? CachedEntityStore.fetchActor(id: id, in: context)
             }
         }
         if let actor = cached {
@@ -76,7 +76,7 @@ public actor ActorRepository {
         )
         try await MainActor.run {
             try self.lifetime.performChecked(in: self.context) { context in
-                let existing = try? EventApplier.fetchActor(id: dto.actor.id, in: context)
+                let existing = try? CachedEntityStore.fetchActor(id: dto.actor.id, in: context)
                 EventApplier.applyActor(dto.actor, existing: existing, in: context)
                 try? context.save()
             }

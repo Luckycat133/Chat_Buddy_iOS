@@ -170,12 +170,7 @@ final class RefactorCohesionTests: XCTestCase {
             enableDiagnostics: false,
             apnsEnvironment: .sandbox,
         )
-        let deviceConfig = ModelConfiguration(
-            schema: ModelContainerFactory.schema,
-            url: root.appendingPathComponent("device.store"),
-            cloudKitDatabase: .none,
-        )
-        let device = try ModelContainer(for: ModelContainerFactory.schema, configurations: [deviceConfig])
+        let device = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
         let auth = AuthSession(environment: environment, service: "cohesion-fixture.\(UUID().uuidString)")
         let cloud = try CloudAppState(
             environment: environment,
@@ -239,5 +234,173 @@ final class RefactorCohesionTests: XCTestCase {
         await momentsVM.compose()
         XCTAssertEqual(momentsVM.composerDraft, "stale post after sign-out")
         XCTAssertFalse(script.requests.contains { $0.path == "/v1/moments" })
+    }
+
+    func testIterativeSyncCoordinatorReconcilesAcrossPagesAndGuardsRunawayHasMore() async throws {
+        let accountId = "sync-loop-account"
+        let conversationId = cohesionSampleConversationId
+        let pendingKey = "idem-pending-page-2"
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601WithFractional
+        let serverMsg = RemoteMessageDTO(
+            id: "msg-page-2",
+            conversationId: conversationId,
+            senderActorId: "00000000-0000-0000-0000-000000000001",
+            sequence: 5,
+            clientIdempotencyKey: pendingKey,
+            kind: "text",
+            content: "accepted on page 2",
+            structuredPayload: nil,
+            replyToMessageId: nil,
+            burstId: nil,
+            status: "accepted",
+            createdAt: Date(timeIntervalSince1970: 500),
+            editedAt: nil,
+            deletedAt: nil,
+        )
+        let page1 = SyncCoordinator.ServerEnvelope(
+            cursor: "cursor-p1",
+            upserts: [],
+            tombstones: [],
+            serverTime: Date(timeIntervalSince1970: 501),
+            hasMore: true,
+        )
+        let page2 = SyncCoordinator.ServerEnvelope(
+            cursor: "cursor-p2",
+            upserts: [SyncUpsert(table: "messages", id: serverMsg.id, payload: ServerPayload(data: try encoder.encode(serverMsg)))],
+            tombstones: [],
+            serverTime: Date(timeIntervalSince1970: 502),
+            hasMore: false,
+        )
+        let endless = SyncCoordinator.ServerEnvelope(
+            cursor: "cursor-endless",
+            upserts: [],
+            tombstones: [],
+            serverTime: Date(timeIntervalSince1970: 503),
+            hasMore: true,
+        )
+
+        let script = OutboxHTTPStub.Script([
+            .response(200, try encoder.encode(page1)),
+            .response(200, try encoder.encode(page2)),
+            .response(200, try encoder.encode(endless)),
+            .response(200, try encoder.encode(endless)),
+        ])
+        let url = OutboxHTTPStub.install(script)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OutboxHTTPStub.self]
+        let session = URLSession(configuration: config)
+        defer {
+            session.invalidateAndCancel()
+            OutboxHTTPStub.remove(url)
+        }
+
+        let environment = AppEnvironment(
+            apiBaseURL: url,
+            realtimeURL: url,
+            bundleIdentifier: "sync-loop-test",
+            buildNumber: "1",
+            enableDiagnostics: false,
+            apnsEnvironment: .sandbox,
+        )
+        let http = HTTPClient(
+            environment: environment,
+            session: AuthSession(environment: environment, service: "sync-loop.\(UUID().uuidString)"),
+            urlSession: session,
+        )
+        let container = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
+        let context = ModelContext(container)
+        let outbox = OutboxStore(context: context)
+        let cursorStore = SyncCursorStore(context: context)
+        _ = try outbox.enqueue(
+            accountId: accountId,
+            method: "POST",
+            path: "/v1/conversations/\(conversationId)/messages",
+            idempotencyKey: pendingKey,
+            body: Data(#"{"clientIdempotencyKey":"idem-pending-page-2","content":"accepted on page 2"}"#.utf8),
+        )
+
+        let coordinator = SyncCoordinator(
+            http: http,
+            context: context,
+            cursorStore: cursorStore,
+            outbox: outbox,
+            flushOutbox: {},
+        )
+        try await coordinator.runSync(accountId: accountId)
+        XCTAssertEqual(cursorStore.readCursor(accountId: accountId), "cursor-p2")
+        XCTAssertTrue(outbox.loadUnsettled(accountId: accountId).isEmpty)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<CachedMessage>()), 1)
+
+        do {
+            try await coordinator.runSync(accountId: accountId, maxPages: 2)
+            XCTFail("Runaway hasMore pages past maxPages must fail closed")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .cannotParseResponse)
+        }
+    }
+
+    func testOnboardingPayloadAndConcurrentInMemoryContainersStayIsolated() throws {
+        let incomplete = OnboardingStatePayload(state: "in_progress", step: 2, awaitingUser: true)
+        let completed = OnboardingStatePayload(state: "complete")
+        XCTAssertTrue(incomplete.shouldResume)
+        XCTAssertFalse(completed.shouldResume)
+        XCTAssertEqual(completed.parsedState, .complete)
+
+        let first = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
+        let second = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
+        let firstCtx = ModelContext(first)
+        let secondCtx = ModelContext(second)
+        firstCtx.insert(CachedMessage(remote: makeCohesionMessage(id: "isolated-1", sequence: 8)))
+        try firstCtx.save()
+        XCTAssertEqual(try firstCtx.fetchCount(FetchDescriptor<CachedMessage>()), 1)
+        XCTAssertEqual(try secondCtx.fetchCount(FetchDescriptor<CachedMessage>()), 0)
+
+        firstCtx.insert(
+            CachedConversation(
+                id: cohesionSampleConversationId,
+                socialGraphId: "graph-q",
+                type: "direct",
+                publicName: "Fallback Name",
+                createdByActorId: "actor-mira",
+                status: "active",
+                createdAt: Date(timeIntervalSince1970: 10),
+            ),
+        )
+        firstCtx.insert(
+            CachedActor(
+                id: "actor-mira",
+                socialGraphId: "graph-q",
+                type: "character",
+                publicName: "Mira",
+                avatarAssetId: nil,
+                templateId: nil,
+                status: "active",
+            ),
+        )
+        firstCtx.insert(
+            CachedConversationMember(
+                remote: RemoteConversationMemberDTO(
+                    id: "member-me",
+                    conversationId: cohesionSampleConversationId,
+                    actorId: "actor-me",
+                    status: "active",
+                    role: "member",
+                    invitedByActorId: nil,
+                    joinedAt: nil,
+                    leftAt: nil,
+                    lastReadSequence: 0,
+                ),
+            ),
+        )
+        try firstCtx.save()
+
+        let queries = ConversationCacheQueries(context: firstCtx)
+        let beforeRead = queries.conversationList(myActorId: "actor-me")
+        XCTAssertEqual(beforeRead.first?.unreadCount, 1)
+        queries.markReadLocally(conversationId: cohesionSampleConversationId, myActorId: "actor-me")
+        let afterRead = queries.conversationList(myActorId: "actor-me")
+        XCTAssertEqual(afterRead.first?.unreadCount, 0)
     }
 }

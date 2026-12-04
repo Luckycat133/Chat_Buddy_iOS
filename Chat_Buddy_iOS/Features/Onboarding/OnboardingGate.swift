@@ -1,8 +1,44 @@
 import Foundation
 
+/// `/v1/onboarding` response payload (server-authoritative state machine).
+public nonisolated struct OnboardingStatePayload: Codable, Sendable, Equatable {
+    public let state: String
+    public let step: Int?
+    public let awaitingUser: Bool?
+    public let conversationId: String?
+    public let facts: [String: String]?
+
+    enum CodingKeys: String, CodingKey {
+        case state, step, facts, conversationId
+        case awaitingUser = "awaiting_user"
+    }
+
+    public init(
+        state: String,
+        step: Int? = nil,
+        awaitingUser: Bool? = nil,
+        conversationId: String? = nil,
+        facts: [String: String]? = nil,
+    ) {
+        self.state = state
+        self.step = step
+        self.awaitingUser = awaitingUser
+        self.conversationId = conversationId
+        self.facts = facts
+    }
+
+    public var parsedState: OnboardingGate.ServerState {
+        OnboardingGate.ServerState.parse(state, step: step, awaitingUser: awaitingUser)
+    }
+
+    public var shouldResume: Bool {
+        OnboardingGate.shouldResumeOnboarding(parsedState)
+    }
+}
+
 /// Server-driven onboarding state machine. The UI never decides when
 /// onboarding is complete — it follows `/v1/onboarding` state.
-public enum OnboardingGate {
+public nonisolated enum OnboardingGate {
     public enum ServerState: Equatable, Sendable {
         case notStarted
         case inProgress(step: Int?, awaitingUser: Bool)
@@ -24,9 +60,7 @@ public enum OnboardingGate {
     }
 
     /// Whether the app should re-enter the Mira conversation instead of
-    /// going straight to Chats. This is the "forkable breakpoint" resume:
-    /// leaving mid-onboarding keeps server state, and the next launch
-    /// resumes the same conversation.
+    /// going straight to Chats.
     public static func shouldResumeOnboarding(_ state: ServerState) -> Bool {
         switch state {
         case .notStarted, .inProgress, .unknown:
@@ -36,9 +70,7 @@ public enum OnboardingGate {
         }
     }
 
-    /// Server-owned onboarding states accepted by
-    /// `POST /v1/onboarding/advance`. `complete` must never be posted by
-    /// the client; unknown future states are left for a newer client.
+    /// Server-owned onboarding states accepted by `POST /v1/onboarding/advance`.
     public static func advanceTarget(serverValue: String) -> String? {
         switch serverValue {
         case "not_started":

@@ -8,25 +8,8 @@ private nonisolated struct DevSignInBody: Codable, Sendable {
     let displayName: String
 }
 
-private nonisolated struct AccountDeleteRequest: Codable, Sendable {
-    let confirmation: String
-}
-
-private nonisolated struct AccountDeleteReceipt: Decodable, Sendable {
-    let ok: Bool
-    let deletionStartedAt: Date
-}
-
-/// Cloud-first app state. This is the new entry point; the legacy
-/// `AppState` (UserDefaults arrays + local AIPipeline) is being
-/// deprecated per the skill's "Current-repository corrections".
-///
-/// Responsibilities:
-///   - Owns the HTTPClient, AuthSession, RealtimeClient, repositories.
-///   - Boots the model container and runs initial sync after auth.
-///   - Routes on the four tabs: Chats (default), Contacts, Moments, Me.
-///   - Drives onboarding into the Mira conversation; never renders
-///     Mira as a special system bubble.
+/// Cloud-first app state owning `BootStage`, `sessionGeneration`, tab routing,
+/// and active `CloudAccountScope` transitions.
 @MainActor
 public final class CloudAppState: ObservableObject {
     public enum BootStage: String, Sendable, Equatable {
@@ -48,9 +31,6 @@ public final class CloudAppState: ObservableObject {
     @Published public private(set) var stage: BootStage = .loading
     @Published public private(set) var environment: AppEnvironment
     @Published public private(set) var errorMessage: String?
-    /// Last realtime event, published so views can refresh the affected
-    /// surface. Full per-event targeted refresh is TODO (see
-    /// `handleRealtimeEvent`).
     @Published public private(set) var lastRealtimeEvent: RealtimeClient.RealtimeEvent?
     @Published public var selectedTab: CloudAppTab = CloudAppTab.defaultTab {
         didSet {
@@ -94,9 +74,7 @@ public final class CloudAppState: ObservableObject {
     private var pushBootstrapped = false
 
     /// Non-isolated teardown on purpose — see `LegacyImporter.nonisolated deinit`
-    /// for the full story (isolated deinit + release from an async frame =
-    /// double free). The deinit only releases the sub-objects, none of which
-    /// needs the main actor to be torn down.
+    /// (isolated deinit + release from an async frame = double free).
     nonisolated deinit {}
 
     public convenience init(
@@ -170,7 +148,8 @@ public final class CloudAppState: ObservableObject {
         return current
     }
 
-    /// Boot the cloud client. Called from `init` of the SwiftUI App.
+    // MARK: - Boot, sync & routing
+
     public func bootstrap() async {
         guard let session = await auth.currentSession() else {
             stage = .unauthenticated
@@ -184,20 +163,32 @@ public final class CloudAppState: ObservableObject {
         }
     }
 
-    /// Decide the post-sync stage. Per skill §"Mira onboarding" the
-    /// conversation resumes whenever the server says onboarding is not
-    /// complete — this is the forkable breakpoint resume; leaving
-    /// mid-onboarding never loses progress.
+    public func runInitialSync() async {
+        let current = scope
+        guard let accountId = current.accountId,
+              current.lifetime.isActive,
+              accountDeletion != .submitting else { return }
+        do {
+            try await current.sync.initialSync(accountId: accountId)
+            try current.lifetime.check()
+            if enableRealtime { await current.realtime.connect() }
+            try current.lifetime.check()
+            if stage == .loading || stage == .offline {
+                await routeAfterSync()
+            }
+        } catch {
+            guard current.lifetime.isActive, !Task.isCancelled else { return }
+            logger.notice("initial sync failed: \(String(describing: error), privacy: .private)")
+            errorMessage = "cloud_sync_unavailable"
+            stage = .offline
+        }
+    }
+
     func routeAfterSync() async {
         let current = scope
         guard current.isAuthenticatedActive else { return }
         do {
-            let resume = try await current.http.get(Endpoints.onboardingState, as: OnboardingStatePayload.self)
-            try current.lifetime.check()
-            let serverState = OnboardingGate.ServerState.parse(
-                resume.state, step: resume.step, awaitingUser: resume.awaitingUser,
-            )
-            stage = OnboardingGate.shouldResumeOnboarding(serverState) ? .onboarding : .ready
+            stage = try await current.resolvePostSyncStage()
             errorMessage = nil
             if stage == .ready { await bootstrapPushIfReady() }
         } catch {
@@ -207,25 +198,40 @@ public final class CloudAppState: ObservableObject {
         }
     }
 
-    /// Register APNs once the user reaches the main app. Permission is
-    /// requested contextually (after onboarding), not at first launch.
+    func transition(to newStage: BootStage) {
+        stage = newStage
+        if newStage == .ready {
+            Task { await bootstrapPushIfReady() }
+        }
+    }
+
+    func resume() async {
+        let active = scope
+        guard active.isAuthenticatedActive else { return }
+        if await active.authService.checkAppleCredentialRevoked() {
+            await active.authService.performSessionRevocation(.appleCredentialRevoked)
+        } else if active.lifetime.isActive {
+            await runInitialSync()
+        }
+    }
+
+    func cachedConversationTitle(conversationId: String) -> String? {
+        scope.cachedConversationTitle(conversationId: conversationId)
+    }
+
     private func bootstrapPushIfReady() async {
         let lifetime = scope.lifetime
         guard enablePush, scope.isAuthenticatedActive, !pushBootstrapped else { return }
         pushBootstrapped = true
         await push.bootstrap(shouldRegister: { lifetime.isActive }) { [weak self] route in
-            // The route handler is synchronous and may run off the main actor;
-            // hop back explicitly before touching view state.
             Task { @MainActor [weak self] in
                 guard lifetime.isActive else { return }
-                await self?.handlePushRoute(route)
+                self?.applyPushRoute(route)
             }
         }
     }
 
-    /// Route a push into the right tab/conversation. Payload carries only
-    /// opaque route data (skill §11).
-    private func handlePushRoute(_ route: PushRoute) async {
+    private func applyPushRoute(_ route: PushRoute) {
         switch route {
         case .chat, .proactiveMessage:
             selectedTab = .chats
@@ -236,39 +242,14 @@ public final class CloudAppState: ObservableObject {
         }
     }
 
-    /// Best-effort cached display title for a conversation, delegated to the
-    /// active account scope's `ModelContext` (falls back to nil).
-    func cachedConversationTitle(conversationId: String) -> String? {
-        scope.cachedConversationTitle(conversationId: conversationId)
-    }
+    // MARK: - Realtime callbacks
 
-    /// Install the real realtime callbacks. Deferred until `bootstrap`
-    /// (awaited before `realtime.connect()`) because closures cannot
-    /// capture `self` mid-init.
-    private func installRealtimeHandlers(for scope: CloudAccountScope) async {
-        let lifetime = scope.lifetime
-        await scope.realtime.setHandlers(
-            onEvent: { [weak self] event in
-                await self?.handleRealtimeEvent(event, lifetime: lifetime)
-            },
-            onGap: { [weak self] in
-                await self?.handleRealtimeGap(lifetime: lifetime)
-            },
-        )
-    }
-
-    /// A realtime event arrived. Minimum viable handling: publish the
-    /// event and run a cursor-based delta sync so the cache catches up.
-    /// TODO(skill §"Realtime client"): parse the event channel/payload and
-    /// refresh only the affected conversation/moment instead of a full
-    /// delta pass.
     func handleRealtimeEvent(_ event: RealtimeClient.RealtimeEvent, lifetime: CloudAccountLifetime) async {
         guard isCurrentLifetime(lifetime) else { return }
         lastRealtimeEvent = event
         await runDeltaSyncAfterRealtime()
     }
 
-    /// The server reported an event gap: resume must be a delta sync.
     func handleRealtimeGap(lifetime: CloudAccountLifetime) async {
         guard isCurrentLifetime(lifetime) else { return }
         logger.notice("realtime gap detected; running delta sync")
@@ -287,20 +268,8 @@ public final class CloudAppState: ObservableObject {
         }
     }
 
-    /// Explicit boot-stage transition. `stage` has a private setter so
-    /// views can't clobber the boot pipeline; onboarding/auth flows move
-    /// through this gate instead.
-    func transition(to newStage: BootStage) {
-        stage = newStage
-        if newStage == .ready {
-            // Contextual push permission: only after reaching (or
-            // skipping past) onboarding — never at first launch.
-            Task { await bootstrapPushIfReady() }
-        }
-    }
+    // MARK: - Sign-in, sign-out & account deletion
 
-    /// Sign-in via the dev convenience endpoint. Production swaps in
-    /// Sign in with Apple + magic link.
     public func devSignIn(displayName: String) async throws {
         try await performSignInExchange(
             endpoint: Endpoints.devSignIn(displayName: displayName),
@@ -309,7 +278,6 @@ public final class CloudAppState: ObservableObject {
         )
     }
 
-    /// Shared token-exchange pipeline bound to the pre-request `sessionGeneration`.
     func performSignInExchange<Body: Encodable & Sendable>(
         endpoint: APIEndpoint,
         body: Body,
@@ -370,12 +338,17 @@ public final class CloudAppState: ObservableObject {
             }
         }
         scope = next
-        await installRealtimeHandlers(for: next)
-        let lifetime = next.lifetime
-        await next.authService.setRevocationHandler { [weak self] _ in
-            await self?.onSessionRevoked(lifetime: lifetime)
-        }
-        await next.authService.installUnauthorizedHandler(on: next.http)
+        await next.activateHandlers(
+            onEvent: { [weak self] event, lifetime in
+                await self?.handleRealtimeEvent(event, lifetime: lifetime)
+            },
+            onGap: { [weak self] lifetime in
+                await self?.handleRealtimeGap(lifetime: lifetime)
+            },
+            onRevoked: { [weak self] lifetime in
+                await self?.onSessionRevoked(lifetime: lifetime)
+            },
+        )
         changingSession = false
         await runInitialSync()
     }
@@ -390,8 +363,6 @@ public final class CloudAppState: ObservableObject {
         selectedTab = .chats
     }
 
-    /// The server first schedules deletion. Local cleanup follows only
-    /// after receiving a valid acknowledgement.
     @discardableResult
     public func deleteAccount() async -> Bool {
         guard scope.accountId != nil, accountDeletion != .submitting, !changingSession else {
@@ -399,29 +370,14 @@ public final class CloudAppState: ObservableObject {
         }
         accountDeletion = .submitting
         let current = scope
-        do {
-            let receipt = try await current.http.send(
-                Endpoints.accountDelete,
-                method: "POST",
-                body: AccountDeleteRequest(confirmation: "delete my account"),
-                as: AccountDeleteReceipt.self,
-            )
-            guard receipt.ok else {
-                await markDeletionUnconfirmed()
-                return false
-            }
-        } catch {
-            await markDeletionUnconfirmed()
+        guard await current.requestAccountDeletion() else {
+            accountDeletion = .requestFailed
+            logger.notice("account deletion was not acknowledged")
+            if revocationPending { await endSession(eraseCache: false) }
             return false
         }
         accountDeletion = await endSession(eraseCache: true) ? .pendingServerDeletion : .localCleanupFailed
         return true
-    }
-
-    private func markDeletionUnconfirmed() async {
-        accountDeletion = .requestFailed
-        logger.notice("account deletion was not acknowledged")
-        if revocationPending { await endSession(eraseCache: false) }
     }
 
     public func signOut() async {
@@ -436,16 +392,6 @@ public final class CloudAppState: ObservableObject {
             return
         }
         await endSession(eraseCache: false)
-    }
-
-    func resume() async {
-        let active = scope
-        guard active.isAuthenticatedActive else { return }
-        if await active.authService.checkAppleCredentialRevoked() {
-            await active.authService.performSessionRevocation(.appleCredentialRevoked)
-        } else if active.lifetime.isActive {
-            await runInitialSync()
-        }
     }
 
     @discardableResult
@@ -479,8 +425,8 @@ public final class CloudAppState: ObservableObject {
         return cleared
     }
 
-    /// Archive writes deliberately don't emit message-send events. Read only
-    /// authoritative affected timelines, bound to the old account's lifetime.
+    // MARK: - Portable archive merge readback
+
     func refreshAfterPortableMerge(_ receipt: PortableBackupMergeService.Receipt, generation: UUID) async throws {
         let current = try activeAuthenticatedScope(for: generation)
         try await current.conversations.retainArchiveReadback(receipt)
@@ -505,54 +451,5 @@ public final class CloudAppState: ObservableObject {
         }
         try await current.conversations.reconcileRetainedArchiveReadback(myActorId: actorId)
         try current.lifetime.check()
-    }
-
-    public func runInitialSync() async {
-        let current = scope
-        guard let accountId = current.accountId, current.lifetime.isActive,
-              accountDeletion != .submitting
-        else { return }
-        do {
-            try await current.sync.initialSync(accountId: accountId)
-            try current.lifetime.check()
-            if enableRealtime { await current.realtime.connect() }
-            try current.lifetime.check()
-            if stage == .loading || stage == .offline {
-                await routeAfterSync()
-            }
-        } catch {
-            guard current.lifetime.isActive, !Task.isCancelled else { return }
-            logger.notice("initial sync failed: \(String(describing: error), privacy: .private)")
-            errorMessage = "cloud_sync_unavailable"
-            stage = .offline
-        }
-    }
-}
-
-/// `/v1/onboarding` response payload (server-authoritative state machine).
-public nonisolated struct OnboardingStatePayload: Codable, Sendable {
-    public let state: String
-    public let step: Int?
-    public let awaitingUser: Bool?
-    public let conversationId: String?
-    public let facts: [String: String]?
-
-    enum CodingKeys: String, CodingKey {
-        case state, step, facts, conversationId
-        case awaitingUser = "awaiting_user"
-    }
-
-    public init(
-        state: String,
-        step: Int? = nil,
-        awaitingUser: Bool? = nil,
-        conversationId: String? = nil,
-        facts: [String: String]? = nil,
-    ) {
-        self.state = state
-        self.step = step
-        self.awaitingUser = awaitingUser
-        self.conversationId = conversationId
-        self.facts = facts
     }
 }

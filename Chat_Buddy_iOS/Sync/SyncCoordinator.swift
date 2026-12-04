@@ -4,17 +4,11 @@ import os
 
 /// Delta sync coordinator per skill §"Sync coordinator".
 ///
-///   - initial sync: load cache → refresh auth → fetch /v1/sync?cursor=
-///     → apply upserts/tombstones in one SwiftData transaction →
-///     advance cursor → connect realtime → flush outbox
-///   - incremental sync: upsert by server id, apply tombstones,
-///     preserve pending local mutations, reconcile by idempotency key.
-///   - never replace the entire local store from a stale snapshot.
-///
-/// Row application lives in `EventApplier` (§10) with the policy in
-/// `ConflictResolver`; this actor owns transport, cursor movement, and
-/// outbox reconciliation.
+/// Row application lives in `EventApplier` (§10) with policy in
+/// `ConflictResolver`; this actor owns cursor transport, iterative multi-page
+/// catch-up, and atomic outbox/cursor commit per envelope.
 public actor SyncCoordinator {
+    public static let maxPagesPerSyncPass = 500
 
     public struct ServerEnvelope: Sendable, Codable {
         public let cursor: String
@@ -69,67 +63,52 @@ public actor SyncCoordinator {
         await flushOutbox()
     }
 
-    /// Run a follow-up sync (e.g., after realtime gap).
-    public func runSync(accountId: String) async throws {
-        try lifetime?.check()
-        let cursor = await cursor(for: accountId)
-        let envelope = try await http.get(
-            Endpoints.sync(cursor: cursor),
-            as: ServerEnvelope.self,
-        )
-        try await apply(envelope: envelope, accountId: accountId)
+    /// Run a cursor-based delta sync iteratively across `hasMore` pages without
+    /// unbounded async stack recursion. Fails closed if `maxPagesPerSyncPass` is exceeded.
+    public func runSync(accountId: String, maxPages: Int = SyncCoordinator.maxPagesPerSyncPass) async throws {
+        guard maxPages > 0 else { throw URLError(.cannotParseResponse) }
+        for _ in 0..<maxPages {
+            try lifetime?.check()
+            let currentCursor = await cursor(for: accountId)
+            let envelope = try await http.get(
+                Endpoints.sync(cursor: currentCursor),
+                as: ServerEnvelope.self,
+            )
+            try await apply(envelope: envelope, accountId: accountId)
+            if !envelope.hasMore {
+                return
+            }
+        }
+        throw URLError(.cannotParseResponse)
     }
 
     private func cursor(for accountId: String) async -> String? {
         await MainActor.run {
-            lifetime.readIfActive(in: context, fallback: nil) { _ in
+            lifetime.ifActive(fallback: nil) {
                 cursorStore.readCursor(accountId: accountId)
             }
         }
     }
 
-    private func writeCursor(accountId: String, cursor: String) async {
-        await MainActor.run {
-            guard lifetime.isScopeActive else { return }
-            cursorStore.writeCursor(accountId: accountId, cursor: cursor)
-        }
-    }
-
+    /// Applies the envelope, reconciles accepted outbox mutations, and advances
+    /// the sync cursor in one atomic `@MainActor` turn so no interleaved main-actor
+    /// suspension can split `pendingIdempotencyKeys` from outbox reconciliation.
     private func apply(envelope: ServerEnvelope, accountId: String) async throws {
-        // Snapshot the pending idempotency keys BEFORE applying so
-        // ConflictResolver can protect optimistic work and reconcile
-        // rows the server already accepted (§10).
-        let pendingKeys = await MainActor.run { () -> Set<String> in
-            lifetime.readIfActive(in: context, fallback: []) { _ in
-                Set(outbox.loadUnsettled(accountId: accountId).map(\.idempotencyKey))
-            }
-        }
-        let result = try await MainActor.run {
+        try await MainActor.run {
             try lifetime.performChecked(in: context) { context in
-                try EventApplier.apply(
+                let pendingEntries = outbox.loadUnsettled(accountId: accountId)
+                let pendingKeys = Set(pendingEntries.map(\.idempotencyKey))
+                let result = try EventApplier.apply(
                     envelope: envelope,
                     in: context,
                     pendingIdempotencyKeys: pendingKeys,
                 )
-            }
-        }
-        await reconcileOutbox(result.reconciledIdempotencyKeys, accountId: accountId)
-        await writeCursor(accountId: accountId, cursor: envelope.cursor)
-        if envelope.hasMore {
-            try await runSync(accountId: accountId)
-        }
-    }
-
-    /// Idempotency-key reconciliation: the server accepted an optimistic
-    /// mutation (its upsert carries our client idempotency key), so the
-    /// outbox row can move to `accepted` instead of waiting for a flush.
-    private func reconcileOutbox(_ keys: Set<String>, accountId: String) async {
-        guard !keys.isEmpty else { return }
-        await MainActor.run {
-            guard lifetime.isScopeActive else { return }
-            let pending = outbox.loadUnsettled(accountId: accountId)
-            for entry in pending where keys.contains(entry.idempotencyKey) {
-                outbox.markAccepted(id: entry.id)
+                if !result.reconciledIdempotencyKeys.isEmpty {
+                    for entry in pendingEntries where result.reconciledIdempotencyKeys.contains(entry.idempotencyKey) {
+                        outbox.markAccepted(id: entry.id)
+                    }
+                }
+                cursorStore.writeCursor(accountId: accountId, cursor: envelope.cursor)
             }
         }
     }
@@ -137,8 +116,6 @@ public actor SyncCoordinator {
 
 // MARK: - Envelope row types
 
-/// One ordered upsert: `table` names the row family, `id` the server row
-/// identity, `payload` the raw JSON row (contract `sync.ts`).
 public nonisolated struct SyncUpsert: Sendable, Codable, Equatable {
     public let table: String
     public let id: String

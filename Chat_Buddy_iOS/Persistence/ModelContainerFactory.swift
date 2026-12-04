@@ -84,7 +84,7 @@ public enum ModelContainerFactory {
 
     public static func makeInMemory(schema: Schema) throws -> ModelContainer {
         let config = ModelConfiguration(
-            "ChatBuddyCloudCacheInMemory",
+            "ChatBuddyCloudCacheInMemory-\(UUID().uuidString)",
             schema: schema,
             isStoredInMemoryOnly: true,
             allowsSave: true,

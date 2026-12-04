@@ -2,6 +2,15 @@ import Foundation
 import SwiftData
 import os
 
+private nonisolated struct AccountDeleteRequest: Codable, Sendable {
+    let confirmation: String
+}
+
+private nonisolated struct AccountDeleteReceipt: Decodable, Sendable {
+    let ok: Bool
+    let deletionStartedAt: Date
+}
+
 public nonisolated final class CloudAccountLifetime: Sendable {
     private let active = OSAllocatedUnfairLock(initialState: true)
 
@@ -20,6 +29,23 @@ public nonisolated final class CloudAccountLifetime: Sendable {
 extension Optional where Wrapped == CloudAccountLifetime {
     nonisolated var isScopeActive: Bool {
         self?.isActive != false
+    }
+
+    @MainActor
+    func ifActive<T>(
+        fallback: T,
+        _ operation: @MainActor () -> T,
+    ) -> T {
+        guard isScopeActive else { return fallback }
+        return operation()
+    }
+
+    @MainActor
+    func performIfActive<T>(
+        _ operation: @MainActor () throws -> T,
+    ) throws -> T {
+        try self?.check()
+        return try operation()
     }
 
     @MainActor
@@ -141,24 +167,62 @@ struct CloudAccountScope {
         calendarCoordinator = ClientActionCoordinator(http: client, calendar: CalendarCapability())
     }
 
+    func activateHandlers(
+        onEvent: @escaping @Sendable (RealtimeClient.RealtimeEvent, CloudAccountLifetime) async -> Void,
+        onGap: @escaping @Sendable (CloudAccountLifetime) async -> Void,
+        onRevoked: @escaping @Sendable (CloudAccountLifetime) async -> Void,
+    ) async {
+        let lifetime = self.lifetime
+        await realtime.setHandlers(
+            onEvent: { event in await onEvent(event, lifetime) },
+            onGap: { await onGap(lifetime) },
+        )
+        await authService.setRevocationHandler { _ in
+            await onRevoked(lifetime)
+        }
+        await authService.installUnauthorizedHandler(on: http)
+    }
+
+    func resolvePostSyncStage() async throws -> CloudAppState.BootStage {
+        let resume = try await http.get(Endpoints.onboardingState, as: OnboardingStatePayload.self)
+        try lifetime.check()
+        return resume.shouldResume ? .onboarding : .ready
+    }
+
+    func requestAccountDeletion() async -> Bool {
+        do {
+            let receipt = try await http.send(
+                Endpoints.accountDelete,
+                method: "POST",
+                body: AccountDeleteRequest(confirmation: "delete my account"),
+                as: AccountDeleteReceipt.self,
+            )
+            return receipt.ok
+        } catch {
+            return false
+        }
+    }
+
     /// Reads the cached display title for a conversation or direct counterpart
-    /// within the active account scope while failing closed on tombstones/errors.
+    /// within the active account scope using a fresh `ModelContext` so sibling
+    /// writes are immediately visible and `CloudAccountScope` never retains a
+    /// bare `ModelContext` across `nonisolated deinit` teardown.
     func cachedConversationTitle(conversationId: String) -> String? {
         guard isAuthenticatedActive else { return nil }
         let context = ModelContext(container)
         do {
-            if try EventApplier.conversationDeletedAt(conversationId, in: context) != nil {
+            if try SyncTombstoneBook.conversationDeletedAt(conversationId, in: context) != nil {
                 return nil
             }
         } catch {
             return nil
         }
-        if let conversation = try? EventApplier.fetchConversation(id: conversationId, in: context),
+        if let conversation = try? CachedEntityStore.fetchConversation(id: conversationId, in: context),
            let name = conversation.publicName,
            !name.isEmpty {
             return name
         }
-        return (try? EventApplier.fetchActor(id: conversationId, in: context))?.publicName
+        return (try? CachedEntityStore.fetchActor(id: conversationId, in: context))?.publicName
     }
 
     func stop() async {

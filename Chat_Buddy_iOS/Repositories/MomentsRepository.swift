@@ -98,7 +98,7 @@ public actor MomentsRepository {
                     Self.upsertMoment(dto, in: context)
                 }
                 try? context.save()
-                return Self.fetchActorIndex(in: context)
+                return ConversationCacheQueries.actorBriefsById(in: context)
             }
         }
         let items = response.items.map { dto -> MomentItem in
@@ -153,7 +153,7 @@ public actor MomentsRepository {
                 )) ?? []
                 let interactions = (try? context.fetch(FetchDescriptor<CachedMomentInteraction>())) ?? []
                 let interactionsByMoment = Dictionary(grouping: interactions, by: \.momentId)
-                let actorIndex = Self.fetchActorIndex(in: context)
+                let actorIndex = ConversationCacheQueries.actorBriefsById(in: context)
                 return moments.compactMap { moment in
                     guard moment.deletedAt == nil else { return nil }
                     let mine = interactionsByMoment[moment.id] ?? []
@@ -308,26 +308,8 @@ public actor MomentsRepository {
     }
 
     @MainActor
-    private static func fetchActorIndex(in context: ModelContext) -> [String: ActorBrief] {
-        let actors = (try? context.fetch(FetchDescriptor<CachedActor>())) ?? []
-        return Dictionary(
-            uniqueKeysWithValues: actors.map {
-                (
-                    $0.id,
-                    ActorBrief(
-                        publicName: $0.publicName,
-                        isCharacter: RemoteActorType(serverValue: $0.type).isCharacter,
-                    ),
-                )
-            },
-        )
-    }
-
-    @MainActor
     private static func upsertMoment(_ dto: MomentPageDTO, in context: ModelContext) {
-        let existing = try? context.fetch(
-            FetchDescriptor<CachedMoment>(predicate: #Predicate { $0.id == dto.id }),
-        ).first
+        let existing = try? CachedEntityStore.fetchMoment(id: dto.id, in: context)
         if let existing {
             existing.content = dto.content
             existing.audiencePolicy = dto.audiencePolicy
@@ -349,7 +331,7 @@ public actor MomentsRepository {
 
     @MainActor
     private static func upsertInteraction(_ row: CachedMomentInteraction, in context: ModelContext) {
-        if (try? EventApplier.fetchMomentInteraction(id: row.id, in: context)) == nil {
+        if (try? CachedEntityStore.fetchMomentInteraction(id: row.id, in: context)) == nil {
             context.insert(row)
         }
     }
