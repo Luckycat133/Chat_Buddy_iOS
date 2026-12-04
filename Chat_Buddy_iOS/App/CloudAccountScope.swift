@@ -25,10 +25,10 @@ extension Optional where Wrapped == CloudAccountLifetime {
     @MainActor
     func readIfActive<T>(
         in context: ModelContext,
-        fallback: @MainActor @autoclosure () -> T,
+        fallback: T,
         _ operation: @MainActor (ModelContext) -> T,
     ) -> T {
-        guard isScopeActive else { return fallback() }
+        guard isScopeActive else { return fallback }
         return operation(context)
     }
 
@@ -67,7 +67,6 @@ struct CloudAccountScope {
     let accountId: String?
     let lifetime = CloudAccountLifetime()
     let container: ModelContainer
-    let context: ModelContext
     let http: HTTPClient
     let authService: AuthService
     let realtime: RealtimeClient
@@ -96,7 +95,6 @@ struct CloudAccountScope {
         self.accountId = accountId
         self.container = container
         let context = ModelContext(container)
-        self.context = context
         let lifetime = self.lifetime
         let client = HTTPClient(
             environment: environment,
@@ -147,6 +145,7 @@ struct CloudAccountScope {
     /// within the active account scope while failing closed on tombstones/errors.
     func cachedConversationTitle(conversationId: String) -> String? {
         guard isAuthenticatedActive else { return nil }
+        let context = ModelContext(container)
         do {
             if try EventApplier.conversationDeletedAt(conversationId, in: context) != nil {
                 return nil

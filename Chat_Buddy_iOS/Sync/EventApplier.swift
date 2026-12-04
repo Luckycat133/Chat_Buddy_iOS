@@ -547,11 +547,11 @@ public enum EventApplier {
         try context.fetch(FetchDescriptor<CachedMessageBurst>(predicate: #Predicate { $0.id == id })).first
     }
 
-    private static func fetchMoment(id: String, in context: ModelContext) throws -> CachedMoment? {
+    static func fetchMoment(id: String, in context: ModelContext) throws -> CachedMoment? {
         try context.fetch(FetchDescriptor<CachedMoment>(predicate: #Predicate { $0.id == id })).first
     }
 
-    private static func fetchMomentInteraction(id: String, in context: ModelContext) throws -> CachedMomentInteraction? {
+    static func fetchMomentInteraction(id: String, in context: ModelContext) throws -> CachedMomentInteraction? {
         try context.fetch(FetchDescriptor<CachedMomentInteraction>(predicate: #Predicate { $0.id == id })).first
     }
 

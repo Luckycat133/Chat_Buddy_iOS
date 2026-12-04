@@ -349,11 +349,7 @@ public actor MomentsRepository {
 
     @MainActor
     private static func upsertInteraction(_ row: CachedMomentInteraction, in context: ModelContext) {
-        let targetId = row.id
-        let existing = try? context.fetch(
-            FetchDescriptor<CachedMomentInteraction>(predicate: #Predicate { $0.id == targetId }),
-        ).first
-        if existing == nil {
+        if (try? EventApplier.fetchMomentInteraction(id: row.id, in: context)) == nil {
             context.insert(row)
         }
     }

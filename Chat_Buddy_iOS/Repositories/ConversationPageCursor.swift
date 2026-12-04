@@ -92,7 +92,7 @@ public nonisolated struct ConversationPageCursor: Sendable, Equatable {
     /// incomplete readback never partially clears a conversation tombstone.
     public func collectWindow(
         maxPages: Int = Self.maxRestorePages,
-        fetchPage: (Int, Int) async throws -> [RemoteMessageDTO],
+        fetchPage: @Sendable (Int, Int) async throws -> [RemoteMessageDTO],
     ) async throws -> [RemoteMessageDTO] {
         guard maxPages > 0 else { throw URLError(.cannotParseResponse) }
         var cursor = self
