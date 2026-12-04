@@ -396,4 +396,64 @@ final class RefactorCohesionTests: XCTestCase {
         let afterRead = queries.conversationList(myActorId: "actor-me")
         XCTAssertEqual(afterRead.first?.unreadCount, 0)
     }
+
+    func testOutboxTransportRespectsAccountLifetimeFence() async throws {
+        let script = OutboxHTTPStub.Script([
+            Self.jsonReply(#"{"id":"srv-accepted","sequence":11}"#),
+        ])
+        let url = OutboxHTTPStub.install(script)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OutboxHTTPStub.self]
+        let session = URLSession(configuration: config)
+        defer {
+            session.invalidateAndCancel()
+            OutboxHTTPStub.remove(url)
+        }
+
+        let environment = AppEnvironment(
+            apiBaseURL: url,
+            realtimeURL: url,
+            bundleIdentifier: "outbox-fence-test",
+            buildNumber: "1",
+            enableDiagnostics: false,
+            apnsEnvironment: .sandbox,
+        )
+        let http = HTTPClient(
+            environment: environment,
+            session: AuthSession(environment: environment, service: "outbox-fence.\(UUID().uuidString)"),
+            urlSession: session,
+        )
+        let container = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
+        let context = ModelContext(container)
+        let outbox = OutboxStore(context: context)
+        let lifetime = CloudAccountLifetime()
+
+        let sent = try await ConversationOutboxTransport.sendMessage(
+            http: http,
+            outbox: outbox,
+            accountIdProvider: { "acct-fence" },
+            lifetime: lifetime,
+            conversationId: Self.sampleConversationId,
+            content: "hello transport",
+        )
+        XCTAssertTrue(sent.accepted)
+        XCTAssertEqual(sent.messageId, "srv-accepted")
+        XCTAssertEqual(sent.sequence, 11)
+
+        lifetime.end()
+        do {
+            _ = try await ConversationOutboxTransport.enqueueMessage(
+                http: http,
+                outbox: outbox,
+                accountIdProvider: { "acct-fence" },
+                lifetime: lifetime,
+                conversationId: Self.sampleConversationId,
+                content: "blocked after end",
+            )
+            XCTFail("Ended lifetime must reject new outbox mutations")
+        } catch is CancellationError {
+            // Expected fail-closed cancellation.
+        }
+        XCTAssertEqual(script.requests.count, 1)
+    }
 }
