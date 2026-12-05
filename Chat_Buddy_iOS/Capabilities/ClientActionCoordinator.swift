@@ -1,6 +1,26 @@
 import Foundation
 import os
 
+private nonisolated struct CalendarProposeWireBody: Codable, Sendable {
+    let operation: String
+    let title: String?
+    let start: String?
+    let end: String?
+    let notes: String?
+    let eventId: String?
+}
+
+private nonisolated struct CalendarProposeWireResponse: Codable, Sendable {
+    let toolExecutionId: String
+    let requiresConfirmation: Bool
+    let proposed: CalendarProposeWireBody
+}
+
+private nonisolated struct CalendarResultWireBody: Codable, Sendable {
+    let toolExecutionId: String
+    let result: AnyJSON
+}
+
 /// Coordinates native-side actions (calendar write, photo upload, share
 /// sheet) and reports structured success/failure to the server.
 ///
@@ -30,22 +50,9 @@ public actor ClientActionCoordinator {
         notes: String?,
         calendarId: String,
     ) async throws -> ProposedAction {
-        struct Body: Codable {
-            let operation: String
-            let title: String?
-            let start: String?
-            let end: String?
-            let notes: String?
-            let eventId: String?
-        }
-        struct Response: Codable, Sendable {
-            let toolExecutionId: String
-            let requiresConfirmation: Bool
-            let proposed: Body
-        }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let body = Body(
+        let body = CalendarProposeWireBody(
             operation: operation,
             title: title,
             start: iso.string(from: start),
@@ -57,7 +64,7 @@ public actor ClientActionCoordinator {
             Endpoints.capabilityCalendarPropose,
             method: "POST",
             body: body,
-            as: Response.self,
+            as: CalendarProposeWireResponse.self,
         )
         return ProposedAction(
             toolExecutionId: response.toolExecutionId,
@@ -107,13 +114,7 @@ public actor ClientActionCoordinator {
     }
 
     private func postResult(toolExecutionId: String, result: [String: Any]) async throws {
-        struct Body: Codable { let toolExecutionId: String; let result: AnyJSON }
-        // Encode the result as real JSON. The former AnyCodableJSON path
-        // wrapped every value in a JSON *string* (double encoding) and
-        // JSONSerialization rejected non-JSON values outright. AnyJSON also
-        // accepts scalar Bool results JSONSerialization would refuse at
-        // the top level.
-        let body = Body(
+        let body = CalendarResultWireBody(
             toolExecutionId: toolExecutionId,
             result: .object(result.mapValues(AnyJSON.from)),
         )
@@ -126,7 +127,7 @@ public actor ClientActionCoordinator {
     }
 }
 
-public struct ProposedAction: Sendable, Equatable {
+public nonisolated struct ProposedAction: Sendable, Equatable {
     public let toolExecutionId: String
     public let requiresConfirmation: Bool
     public let operation: String

@@ -6,7 +6,7 @@ import Foundation
 /// Per the skill §"Settled product decisions":
 ///   - Server is authoritative. Client surfaces errors by stable code, not
 ///     by parsing English text.
-public enum APIErrorCode: String, Codable, Sendable, Equatable {
+public nonisolated enum APIErrorCode: String, Codable, Sendable, Equatable {
     case unauthorized = "UNAUTHORIZED"
     case forbidden = "FORBIDDEN"
     case notFound = "NOT_FOUND"
@@ -19,6 +19,8 @@ public enum APIErrorCode: String, Codable, Sendable, Equatable {
     case proactiveExpired = "PROACTIVE_EXPIRED"
     case modelFailure = "MODEL_FAILURE"
     case toolFailure = "TOOL_FAILURE"
+    case mediaNotConfigured = "MEDIA_NOT_CONFIGURED"
+    case mediaFailure = "MEDIA_FAILURE"
     case internal_ = "INTERNAL"
 
     /// Unknown / newer server codes fall back to a typed "other".
@@ -43,6 +45,8 @@ public enum APIErrorCode: String, Codable, Sendable, Equatable {
         case "PROACTIVE_EXPIRED": self = .proactiveExpired
         case "MODEL_FAILURE": self = .modelFailure
         case "TOOL_FAILURE": self = .toolFailure
+        case "MEDIA_NOT_CONFIGURED": self = .mediaNotConfigured
+        case "MEDIA_FAILURE": self = .mediaFailure
         case "INTERNAL": self = .internal_
         default: self = .other
         }
@@ -50,20 +54,62 @@ public enum APIErrorCode: String, Codable, Sendable, Equatable {
 }
 
 /// Standard envelope per WEB_IMPLEMENTATION §6.
-public struct APIErrorEnvelope: Codable, Sendable, Equatable {
-    public struct Body: Codable, Sendable, Equatable {
+/// Accepts both `requestId` (shared contract) and `request_id` (Fastify wire).
+public nonisolated struct APIErrorEnvelope: Codable, Sendable, Equatable {
+    public nonisolated struct Body: Codable, Sendable, Equatable {
         public let code: APIErrorCode
         public let message: String
         public let requestId: String?
         public let details: [String: AnyCodable]?
+
+        public init(
+            code: APIErrorCode,
+            message: String,
+            requestId: String?,
+            details: [String: AnyCodable]?,
+        ) {
+            self.code = code
+            self.message = message
+            self.requestId = requestId
+            self.details = details
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case code
+            case message
+            case requestId
+            case requestIdSnake = "request_id"
+            case details
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            code = try container.decode(APIErrorCode.self, forKey: .code)
+            message = try container.decode(String.self, forKey: .message)
+            requestId = try container.decodeIfPresent(String.self, forKey: .requestId)
+                ?? container.decodeIfPresent(String.self, forKey: .requestIdSnake)
+            details = try container.decodeIfPresent([String: AnyCodable].self, forKey: .details)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(code, forKey: .code)
+            try container.encode(message, forKey: .message)
+            try container.encodeIfPresent(requestId, forKey: .requestId)
+            try container.encodeIfPresent(details, forKey: .details)
+        }
     }
 
     public let error: Body
 
+    public init(error: Body) {
+        self.error = error
+    }
+
     enum CodingKeys: String, CodingKey { case error }
 }
 
-public struct APIError: Error, Sendable, Equatable {
+public nonisolated struct APIError: Error, Sendable, Equatable {
     public let code: APIErrorCode
     public let message: String
     public let status: Int
@@ -94,16 +140,16 @@ public struct APIError: Error, Sendable, Equatable {
 
 extension APIError {
     /// Server auth-required failures are NEVER retried by the client.
-    public var isAuthFailure: Bool { code == .unauthorized }
+    public nonisolated var isAuthFailure: Bool { code == .unauthorized }
 
     /// Conflict (409) means the server already accepted this idempotency key.
     /// The outbox layer uses the flag to drop the duplicate safely.
-    public var isConflict: Bool { code == .conflict || status == 409 }
+    public nonisolated var isConflict: Bool { code == .conflict || status == 409 }
 
     /// Whether to surface the error to the user vs. retry internally.
-    public var isRetryable: Bool {
+    public nonisolated var isRetryable: Bool {
         switch code {
-        case .modelFailure, .toolFailure, .internal_:
+        case .modelFailure, .toolFailure, .mediaFailure, .internal_:
             return true
         default:
             return status >= 500
@@ -112,7 +158,7 @@ extension APIError {
 }
 
 /// Type-erased JSON value for error details.
-public struct AnyCodable: Codable, Sendable, Equatable {
+public nonisolated struct AnyCodable: Codable, Sendable, Equatable {
     public let value: String
 
     public init(from decoder: Decoder) throws {

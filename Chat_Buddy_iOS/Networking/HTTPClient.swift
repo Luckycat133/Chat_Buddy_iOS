@@ -246,7 +246,7 @@ public actor HTTPClient {
     private func validate(response: URLResponse, data: Data, requestId: String?) throws {
         guard let http = response as? HTTPURLResponse else { return }
         if (200..<300).contains(http.statusCode) { return }
-        if let envelope = try? JSONDecoder().decode(APIErrorEnvelope.self, from: data) {
+        if let envelope = try? decoder.decode(APIErrorEnvelope.self, from: data) {
             throw APIError(
                 code: envelope.error.code,
                 message: envelope.error.message,
@@ -271,23 +271,27 @@ public actor HTTPClient {
 }
 
 /// Sentinels for endpoints that have no request or response body.
-public struct EmptyBody: Codable, Sendable, Equatable {}
-public struct EmptyResponse: Decodable, Sendable, Equatable {
+public nonisolated struct EmptyBody: Codable, Sendable, Equatable {
+    public init() {}
+}
+
+public nonisolated struct EmptyResponse: Decodable, Sendable, Equatable {
     public init() {}
 }
 
 extension JSONDecoder.DateDecodingStrategy {
     /// ISO-8601 with optional fractional seconds — matches the server's
-    /// `Date.toISOString()` output.
-    public static var iso8601WithFractional: JSONDecoder.DateDecodingStrategy {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let fallback = ISO8601DateFormatter()
-        fallback.formatOptions = [.withInternetDateTime]
-        return .custom { decoder in
+    /// `Date.toISOString()` output. Instantiates formatters per decode so
+    /// the `@Sendable` strategy closure never shares non-Sendable NSObject state.
+    nonisolated public static var iso8601WithFractional: JSONDecoder.DateDecodingStrategy {
+        .custom { decoder in
             let container = try decoder.singleValueContainer()
             let raw = try container.decode(String.self)
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             if let d = formatter.date(from: raw) { return d }
+            let fallback = ISO8601DateFormatter()
+            fallback.formatOptions = [.withInternetDateTime]
             if let d = fallback.date(from: raw) { return d }
             throw DecodingError.dataCorruptedError(
                 in: container,
@@ -298,11 +302,11 @@ extension JSONDecoder.DateDecodingStrategy {
 }
 
 extension JSONEncoder.DateEncodingStrategy {
-    public static var iso8601WithFractional: JSONEncoder.DateEncodingStrategy {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return .custom { date, encoder in
+    nonisolated public static var iso8601WithFractional: JSONEncoder.DateEncodingStrategy {
+        .custom { date, encoder in
             var container = encoder.singleValueContainer()
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             try container.encode(formatter.string(from: date))
         }
     }

@@ -2,6 +2,16 @@ import AuthenticationServices
 import Foundation
 import os
 
+private nonisolated struct RefreshSessionWireBody: Codable, Sendable {
+    let refreshToken: String
+}
+
+private nonisolated struct RefreshSessionWireResponse: Codable, Sendable {
+    let accessToken: String
+    let accessExpiresAt: Date
+    let refreshToken: String?
+}
+
 /// Session lifecycle service per skill §"Authentication" (IOS_IMPLEMENTATION §5):
 /// token refresh, multi-device revocation, and Apple credential revocation.
 ///
@@ -12,7 +22,7 @@ public actor AuthService {
 
     /// Reasons the session can end; surfaced so app state can log or
     /// tailor the sign-in screen.
-    public enum RevocationReason: Sendable, Equatable {
+    public nonisolated enum RevocationReason: Sendable, Equatable {
         case refreshRejected
         case appleCredentialRevoked
         case signedOut
@@ -66,18 +76,12 @@ public actor AuthService {
     }
 
     private func refresh(_ previous: SessionSnapshot) async -> Outcome {
-        struct Body: Codable, Sendable { let refreshToken: String }
-        struct Response: Codable, Sendable {
-            let accessToken: String
-            let accessExpiresAt: Date
-            let refreshToken: String?
-        }
         do {
             let response = try await http.send(
                 Endpoints.refresh,
                 method: "POST",
-                body: Body(refreshToken: previous.refreshToken),
-                as: Response.self,
+                body: RefreshSessionWireBody(refreshToken: previous.refreshToken),
+                as: RefreshSessionWireResponse.self,
             )
             guard lifetime?.isActive != false, !response.accessToken.isEmpty,
                   response.accessExpiresAt > Date()
@@ -128,11 +132,7 @@ public actor AuthService {
     /// must land back on sign-in instead of a stale session.
     public func checkAppleCredentialRevoked() async -> Bool {
         guard let subject = await auth.activeAppleSubject() else { return false }
-        let state = await withCheckedContinuation { continuation in
-            ASAuthorizationAppleIDProvider().getCredentialState(forUserID: subject) { state, _ in
-                continuation.resume(returning: state)
-            }
-        }
+        let state = await ASAuthorizationAppleIDProvider().getCredentialState(forUserID: subject)
         return state == .revoked
     }
 }

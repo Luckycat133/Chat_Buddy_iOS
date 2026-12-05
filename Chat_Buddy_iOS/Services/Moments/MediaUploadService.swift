@@ -4,6 +4,16 @@ import os
 import UIKit
 #endif
 
+private nonisolated struct MediaUploadSlotRequestBody: Codable, Sendable {
+    let contentType: String
+    let byteCount: Int
+}
+
+private nonisolated struct MediaUploadSlotResponse: Codable, Sendable {
+    let assetId: String
+    let uploadUrl: String
+}
+
 /// Moments media upload per skill §"Moments / Compose":
 ///   - PhotosPicker selection is compressed client-side (JPEG, long edge
 ///     bounded, adaptive quality) before any upload.
@@ -18,9 +28,7 @@ public final class MediaUploadService: Sendable {
     private let http: HTTPClient
     private let session: URLSession
     private let logger = CloudLogger.capability
-    /// Non-isolated teardown on purpose — see `LegacyImporter.nonisolated deinit`.
-    /// Under `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` this type gets an isolated
-    /// deinit, so releasing it off the main actor frees the instance twice.
+
     nonisolated deinit {}
 
     public init(http: HTTPClient, session: URLSession = .shared) {
@@ -61,7 +69,7 @@ public final class MediaUploadService: Sendable {
 
     // MARK: Upload
 
-    public struct UploadResult: Sendable, Equatable {
+    public nonisolated struct UploadResult: Sendable, Equatable {
         public let assetId: String
     }
 
@@ -71,19 +79,11 @@ public final class MediaUploadService: Sendable {
         progress: @escaping @Sendable (Double) -> Void,
     ) async throws -> UploadResult {
         // 1. Ask for a signed slot.
-        struct RequestBody: Codable, Sendable {
-            let contentType: String
-            let byteCount: Int
-        }
-        struct SlotResponse: Codable, Sendable {
-            let assetId: String
-            let uploadUrl: String
-        }
         let slot = try await http.send(
             Endpoints.media,
             method: "POST",
-            body: RequestBody(contentType: mimeType, byteCount: data.count),
-            as: SlotResponse.self,
+            body: MediaUploadSlotRequestBody(contentType: mimeType, byteCount: data.count),
+            as: MediaUploadSlotResponse.self,
         )
 
         // 2. PUT the bytes to the signed URL with progress.

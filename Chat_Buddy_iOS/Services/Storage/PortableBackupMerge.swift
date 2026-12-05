@@ -2,11 +2,11 @@ import Foundation
 
 /// The server owns the archived snapshot and all live writes. This client
 /// sends only a preview token, never archive bytes or a replacement message.
-struct PortableBackupMergeService {
+nonisolated struct PortableBackupMergeService: Sendable {
     let http: HTTPClient
 
-    struct Counts: Decodable, Sendable, Equatable {
-        struct Group: Decodable, Sendable, Equatable {
+    nonisolated struct Counts: Decodable, Sendable, Equatable {
+        nonisolated struct Group: Decodable, Sendable, Equatable {
             let insert: Int
             let skip: Int
             let conflict: Int
@@ -22,13 +22,13 @@ struct PortableBackupMergeService {
         var hasInserts: Bool { [conversations, messages, attachments].contains { $0.insert > 0 } }
     }
 
-    struct ConflictIDs: Decodable, Sendable {
+    nonisolated struct ConflictIDs: Decodable, Sendable {
         let conversations: [String]
         let messages: [String]
         let attachments: [String]
     }
 
-    struct Preview: Decodable, Sendable {
+    nonisolated struct Preview: Decodable, Sendable {
         let archiveSha256: String
         let previewToken: String
         let counts: Counts
@@ -37,7 +37,7 @@ struct PortableBackupMergeService {
         let unsupportedConversationIds: [String]?
     }
 
-    struct Receipt: Decodable, Sendable {
+    nonisolated struct Receipt: Decodable, Sendable {
         let archiveSha256: String
         let counts: Counts
         let affectedConversationIds: [String]
@@ -46,7 +46,7 @@ struct PortableBackupMergeService {
         let restoredAt: Date?
     }
 
-    enum MergeError: Error, Equatable {
+    nonisolated enum MergeError: Error, Equatable, Sendable {
         case archiveChanged
         case invalidPreview
         case confirmationRequired
@@ -54,8 +54,8 @@ struct PortableBackupMergeService {
         case resultUnconfirmed
     }
 
-    private struct PreviewRequest: Encodable, Sendable {}
-    private struct CommitRequest: Encodable, Sendable {
+    private nonisolated struct PreviewRequest: Encodable, Sendable {}
+    private nonisolated struct CommitRequest: Encodable, Sendable {
         let previewToken: String
         let confirm: Bool
     }

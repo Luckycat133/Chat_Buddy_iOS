@@ -10,7 +10,7 @@ import os
 public actor SyncCoordinator {
     public static let maxPagesPerSyncPass = 500
 
-    public struct ServerEnvelope: Sendable, Codable {
+    public nonisolated struct ServerEnvelope: Sendable, Codable {
         public let cursor: String
         public let upserts: [SyncUpsert]
         public let tombstones: [SyncTombstone]

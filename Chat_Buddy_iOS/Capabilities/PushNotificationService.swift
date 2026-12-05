@@ -5,6 +5,17 @@ import os
 import UIKit
 #endif
 
+private nonisolated struct RegisterDeviceWireBody: Codable, Sendable {
+    let platform: String
+    let pushToken: String
+    let appVersion: String
+    let notificationPermission: String
+}
+
+private nonisolated struct RegisterDeviceWireResponse: Codable, Sendable {
+    let id: String
+}
+
 /// APNs registration and silent push handling per skill §"Push
 /// notifications and deep links".
 ///
@@ -44,14 +55,7 @@ public final class PushNotificationService: NSObject, UNUserNotificationCenterDe
     /// the cloud runtime can route pushes to this account.
     public func registerDeviceToken(_ token: Data, accountId: String, http: HTTPClient) async {
         let hex = token.map { String(format: "%02x", $0) }.joined()
-        struct Body: Codable {
-            let platform: String
-            let pushToken: String
-            let appVersion: String
-            let notificationPermission: String
-        }
-        struct Response: Codable, Sendable { let id: String }
-        let body = Body(
+        let body = RegisterDeviceWireBody(
             platform: "ios",
             pushToken: hex,
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0",
@@ -62,14 +66,14 @@ public final class PushNotificationService: NSObject, UNUserNotificationCenterDe
                 APIEndpoint(path: "/v1/devices"),
                 method: "POST",
                 body: body,
-                as: Response.self,
+                as: RegisterDeviceWireResponse.self,
             )
         } catch {
             logger.notice("device token registration failed: \(String(describing: error), privacy: .public)")
         }
     }
 
-    /// Unregister push: remove the APNs registration locally. Server-side
+    /// Unregister remote notifications on sign-out / account deletion. Server
     /// device rows are invalidated by account deletion; this stops the
     /// current device from receiving new pushes (skill §17).
     public func unregister() async {
@@ -102,7 +106,7 @@ public final class PushNotificationService: NSObject, UNUserNotificationCenterDe
     }
 }
 
-public enum PushRoute: Sendable, Equatable {
+public nonisolated enum PushRoute: Sendable, Equatable {
     case chat(conversationId: String)
     case friendRequest(requestId: String)
     case groupInvitation(invitationId: String)

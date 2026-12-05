@@ -1,6 +1,24 @@
 import Foundation
 import os
 
+private nonisolated struct AccountExportWireResponse: Codable, Sendable {
+    let downloadUrl: String?
+    let expiresAt: Date?
+}
+
+private nonisolated struct LegacyImportWireBody: Codable, Sendable {
+    let conversations: [[String: String]]
+    let moments: [[String: String]]
+    let memories: [[String: String]]
+    let contacts: [[String: String]]
+    let source: String
+}
+
+private nonisolated struct LegacyImportWireResponse: Codable, Sendable {
+    let accepted: Bool
+    let summary: String?
+}
+
 /// Account-level data operations per skill §"Data export and deletion":
 ///
 ///   - Server export: request → download archive → share sheet.
@@ -8,7 +26,7 @@ import os
 ///     `LegacyImportPayloadBuilder` — API credentials are NEVER included
 ///     (they are neither read into the payload nor uploaded).
 ///   - Account deletion is driven by `CloudAppState.deleteAccount()`.
-public struct AccountService: Sendable {
+public nonisolated struct AccountService: Sendable {
     private let http: HTTPClient
     private let session: URLSession
     private let logger = CloudLogger.capability
@@ -20,7 +38,7 @@ public struct AccountService: Sendable {
 
     // MARK: Export
 
-    public struct ExportManifest: Sendable, Equatable {
+    public nonisolated struct ExportManifest: Sendable, Equatable {
         public let downloadUrl: String?
         public let expiresAt: Date?
     }
@@ -28,15 +46,11 @@ public struct AccountService: Sendable {
     /// Request a server-side export of messages, Moments, contacts,
     /// user-visible memory-derived data, settings, and a media manifest.
     public func requestExport() async throws -> ExportManifest {
-        struct Response: Codable, Sendable {
-            let downloadUrl: String?
-            let expiresAt: Date?
-        }
         let response = try await http.send(
             Endpoints.accountExport,
             method: "POST",
             body: Optional<EmptyBody>.none,
-            as: Response.self,
+            as: AccountExportWireResponse.self,
         )
         return ExportManifest(downloadUrl: response.downloadUrl, expiresAt: response.expiresAt)
     }
@@ -68,7 +82,7 @@ public struct AccountService: Sendable {
 
     // MARK: Legacy import
 
-    public struct ImportResult: Sendable, Equatable {
+    public nonisolated struct ImportResult: Sendable, Equatable {
         public let accepted: Bool
         public let summary: String?
     }
@@ -77,28 +91,17 @@ public struct AccountService: Sendable {
     /// produced by `LegacyImportPayloadBuilder`, which structurally
     /// excludes any credential-shaped keys.
     public func importLegacyBatch(_ batch: LegacyImportPayloadBuilder.Batch) async throws -> ImportResult {
-        struct Body: Codable, Sendable {
-            let conversations: [[String: String]]
-            let moments: [[String: String]]
-            let memories: [[String: String]]
-            let contacts: [[String: String]]
-            let source: String
-        }
-        struct Response: Codable, Sendable {
-            let accepted: Bool
-            let summary: String?
-        }
         let response = try await http.send(
             Endpoints.accountImport,
             method: "POST",
-            body: Body(
+            body: LegacyImportWireBody(
                 conversations: batch.conversations,
                 moments: batch.moments,
                 memories: batch.memories,
                 contacts: batch.contacts,
                 source: "ios-legacy-userdefaults",
             ),
-            as: Response.self,
+            as: LegacyImportWireResponse.self,
         )
         return ImportResult(accepted: response.accepted, summary: response.summary)
     }

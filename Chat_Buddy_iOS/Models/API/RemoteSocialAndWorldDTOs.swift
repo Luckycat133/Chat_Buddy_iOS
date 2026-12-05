@@ -34,6 +34,29 @@ public nonisolated struct RemoteMomentDTO: Codable, Sendable, Equatable {
         self.createdAt = createdAt
         self.deletedAt = deletedAt
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, actorId, socialGraphId, content, audiencePolicy, sourceEventId, createdAt, deletedAt
+    }
+
+    /// Server stores `audiencePolicy` as `{ class, allowedActorIds }` JSONB while
+    /// legacy cache fixtures pass a string directly; normalize object `class` first.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        actorId = try container.decode(String.self, forKey: .actorId)
+        socialGraphId = try container.decodeIfPresent(String.self, forKey: .socialGraphId) ?? ""
+        content = try container.decode(String.self, forKey: .content)
+        let rawPolicy = try container.decode(AnyJSON.self, forKey: .audiencePolicy)
+        if case .object(let dict) = rawPolicy, case .string(let cls)? = dict["class"] {
+            audiencePolicy = cls
+        } else {
+            audiencePolicy = try rawPolicy.canonicalStringOrJSON()
+        }
+        sourceEventId = try container.decodeIfPresent(String.self, forKey: .sourceEventId)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
+    }
 }
 
 public nonisolated struct RemoteMomentInteractionDTO: Codable, Sendable, Equatable {
@@ -212,11 +235,12 @@ public nonisolated struct RemoteWorldEventDTO: Codable, Sendable, Equatable {
     }
 
     /// Server sync projection stores `visibilityPolicy` as a JSON object while
-    /// older fixtures supply a string directly; canonicalize non-strings.
+    /// older fixtures supply a string directly; canonicalize non-strings and
+    /// tolerate legacy projections that omitted `socialGraphId`.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
-        socialGraphId = try container.decode(String.self, forKey: .socialGraphId)
+        socialGraphId = try container.decodeIfPresent(String.self, forKey: .socialGraphId) ?? ""
         type = try container.decode(String.self, forKey: .type)
         actorId = try container.decode(String.self, forKey: .actorId)
         occurredAt = try container.decode(Date.self, forKey: .occurredAt)

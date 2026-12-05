@@ -2,6 +2,18 @@ import Foundation
 import Security
 import os
 
+private nonisolated struct StoredSessionRecord: Codable, Sendable {
+    let accessToken: String
+    let refreshToken: String
+    let accountId: String
+    let actorId: String
+    let accessExpiresAt: Date
+}
+
+private nonisolated struct AppleSubjectRecord: Codable, Sendable {
+    let subject: String
+}
+
 /// Keychain-backed session store.
 ///
 /// Per skill §"Quality bar":
@@ -107,8 +119,11 @@ public actor AuthSession {
         cachedAccessExpiresAt = expiresAt
         cachedRefreshToken = refreshToken
         persist(AuthTokens(
-            accessToken: accessToken, refreshToken: refreshToken, accountId: previous.accountId,
-            actorId: previous.actorId, accessExpiresAt: expiresAt,
+            accessToken: accessToken,
+            refreshToken: refreshToken,
+            accountId: previous.accountId,
+            actorId: previous.actorId,
+            accessExpiresAt: expiresAt,
         ))
         return true
     }
@@ -172,14 +187,6 @@ public actor AuthSession {
 
     // MARK: Persistence
 
-    private struct StoredSession: Codable {
-        let accessToken: String
-        let refreshToken: String
-        let accountId: String
-        let actorId: String
-        let accessExpiresAt: Date
-    }
-
     private var accessAccount: String {
         "\(environment.bundleIdentifier).auth.session"
     }
@@ -188,14 +195,10 @@ public actor AuthSession {
         "\(environment.bundleIdentifier).auth.appleSubject"
     }
 
-    private struct AppleSubjectRecord: Codable {
-        let subject: String
-    }
-
     private func load() {
         guard reloadAllowed else { return }
         do {
-            let stored = try keychain.read(account: accessAccount, service: service, as: StoredSession.self)
+            let stored = try keychain.read(account: accessAccount, service: service, as: StoredSessionRecord.self)
             cachedAccessToken = stored.accessToken
             cachedRefreshToken = stored.refreshToken
             cachedActorId = stored.actorId
@@ -208,7 +211,7 @@ public actor AuthSession {
     }
 
     private func persist(_ tokens: AuthTokens) {
-        let stored = StoredSession(
+        let stored = StoredSessionRecord(
             accessToken: tokens.accessToken,
             refreshToken: tokens.refreshToken,
             accountId: tokens.accountId,
@@ -228,7 +231,7 @@ public actor AuthSession {
     }
 }
 
-public struct AuthTokens: Sendable, Equatable {
+public nonisolated struct AuthTokens: Sendable, Equatable {
     public let accessToken: String
     public let refreshToken: String
     public let accountId: String
@@ -250,17 +253,31 @@ public struct AuthTokens: Sendable, Equatable {
     }
 }
 
-public struct SessionSnapshot: Sendable, Equatable {
+public nonisolated struct SessionSnapshot: Sendable, Equatable {
     public let accessToken: String
     public let refreshToken: String
     public let accountId: String
     public let actorId: String
     public let accessExpiresAt: Date
+
+    public init(
+        accessToken: String,
+        refreshToken: String,
+        accountId: String,
+        actorId: String,
+        accessExpiresAt: Date,
+    ) {
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.accountId = accountId
+        self.actorId = actorId
+        self.accessExpiresAt = accessExpiresAt
+    }
 }
 
 /// Thin Keychain wrapper around the existing `KeychainService` patterns in
 /// the repo. Codable values are JSON-encoded for storage.
-public final class KeychainStore: @unchecked Sendable {
+public nonisolated final class KeychainStore: @unchecked Sendable {
     public static let shared = KeychainStore()
 
     private let serviceName: String
@@ -273,13 +290,13 @@ public final class KeychainStore: @unchecked Sendable {
         self.serviceName = serviceName
     }
 
-    public enum KeychainError: Error, Sendable {
+    public nonisolated enum KeychainError: Error, Sendable {
         case unhandled(OSStatus)
         case decode(String)
         case encode(String)
     }
 
-    public enum AccessControl: Sendable {
+    public nonisolated enum AccessControl: Sendable {
         case afterFirstUnlock
         case afterFirstUnlockThisDeviceOnly
         case whenUnlockedThisDeviceOnly

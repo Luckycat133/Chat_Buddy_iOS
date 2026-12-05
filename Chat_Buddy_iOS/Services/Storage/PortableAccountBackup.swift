@@ -3,10 +3,10 @@ import CryptoKit
 
 /// Typed projection used to read threads and resolve attachments. The original
 /// document is retained separately so unknown local fields and all bytes round-trip.
-struct PortableAccountBackup {
+nonisolated struct PortableAccountBackup: Sendable {
     static let maxBytes = 4 * 1024 * 1024
 
-    struct Attachment: Decodable, Identifiable {
+    nonisolated struct Attachment: Decodable, Identifiable, Sendable {
         let id: String
         let name: String
         let mimeType: String
@@ -20,7 +20,7 @@ struct PortableAccountBackup {
         }
     }
 
-    struct Account: Decodable {
+    nonisolated struct Account: Decodable, Sendable {
         let accountId: String
         let actorId: String
         let displayName: String
@@ -29,14 +29,14 @@ struct PortableAccountBackup {
         let conversations: [Conversation]
     }
 
-    struct Conversation: Decodable, Identifiable {
+    nonisolated struct Conversation: Decodable, Identifiable, Sendable {
         let id: String
         let publicName: String?
         let lastReadSequence: Int
         let messages: [Message]
     }
 
-    struct Message: Decodable, Identifiable {
+    nonisolated struct Message: Decodable, Identifiable, Sendable {
         let id: String
         let senderActorId: String
         let content: String
@@ -45,8 +45,8 @@ struct PortableAccountBackup {
         let attachmentIds: [String]?
     }
 
-    private struct Projection: Decodable {
-        struct Metadata: Decodable {
+    private nonisolated struct Projection: Decodable, Sendable {
+        nonisolated struct Metadata: Decodable, Sendable {
             let app: String
             let version: Int
         }
@@ -96,7 +96,6 @@ struct PortableAccountBackup {
         guard let bytes = Data(base64Encoded: base64), bytes.base64EncodedString() == base64 else { return nil }
         return Attachment(id: id, name: id, mimeType: mimeType, byteLength: bytes.count, contentBase64: base64)
     }
-
 
     init(document: Data) throws {
         guard document.count <= Self.maxBytes,
@@ -150,7 +149,7 @@ struct PortableAccountBackup {
         self.attachments = attachments
     }
 
-    enum BackupError: LocalizedError {
+    nonisolated enum BackupError: LocalizedError, Sendable {
         case invalidDocument
         case invalidAttachment
         case transferMismatch
@@ -165,15 +164,15 @@ struct PortableAccountBackup {
     }
 }
 
-struct PortableAccountBackupService {
+nonisolated struct PortableAccountBackupService: Sendable {
     let http: HTTPClient
 
-    struct Receipt: Decodable {
+    nonisolated struct Receipt: Decodable, Sendable {
         let sha256: String
         let updated: Bool
     }
 
-    private struct Import: Encodable, Sendable {
+    private nonisolated struct Import: Encodable, Sendable {
         let document: String
     }
 
