@@ -21,6 +21,7 @@ struct GroupCreationWizardView: View {
 
     @State private var state = GroupWizardState()
     @State private var candidates: [ActorBrief] = []
+    @State private var actorIdByName: [String: String] = [:]
     @State private var invitations: [ConversationRepository.InvitationRow] = []
     @State private var conversation: CachedConversationSnapshot?
     @State private var loadError: String?
@@ -240,44 +241,45 @@ struct GroupCreationWizardView: View {
     }
 
     private func loadCandidates() async {
+        let myActorId = await app.auth.currentActorId()
         do {
-            let actors = try await app.actors.listActors()
-            candidates = actors
-                .filter { $0.type == "character" || $0.type == "human" }
-                .map { ActorBrief(publicName: $0.publicName, isCharacter: $0.type == "character") }
+            _ = try await app.actors.listActors()
         } catch {
-            // Cache fallback keeps the wizard usable offline.
-            let context = ModelContext(app.container)
-            let cached = (try? context.fetch(FetchDescriptor<CachedActor>(sortBy: [SortDescriptor(\.publicName)]))) ?? []
-            candidates = cached.map {
-                ActorBrief(publicName: $0.publicName, isCharacter: $0.type == "character")
-            }
-            if cached.isEmpty { loadError = String(describing: error) }
+            loadError = String(describing: error)
         }
+        let context = ModelContext(app.container)
+        let cached = (try? context.fetch(FetchDescriptor<CachedActor>(sortBy: [SortDescriptor(\.publicName)]))) ?? []
+        let eligible = cached.filter {
+            ($0.type == "character" || $0.type == "human") && $0.id != myActorId
+        }
+        actorIdByName = Dictionary(eligible.map { ($0.publicName, $0.id) }, uniquingKeysWith: { first, _ in first })
+        candidates = eligible.map {
+            ActorBrief(publicName: $0.publicName, isCharacter: $0.type == "character")
+        }
+        if !candidates.isEmpty { loadError = nil }
     }
 
     private func sendProposal() async {
         isSending = true
         defer { isSending = false }
         do {
+            let context = ModelContext(app.container)
+            let cached = (try? context.fetch(FetchDescriptor<CachedActor>())) ?? []
+            var idByName = Dictionary(cached.map { ($0.publicName, $0.id) }, uniquingKeysWith: { first, _ in first })
+            for (name, id) in actorIdByName where idByName[name] == nil {
+                idByName[name] = id
+            }
+            let selectedActorUUIDs = candidates
+                .filter { state.selectedActorIds.contains($0.publicName) }
+                .compactMap { idByName[$0.publicName] }
+
+            // Server `POST /v1/conversations` atomically creates the group shell
+            // and pending `groupInvitations` for `inviteeActorIds` in one tx.
             let result = try await app.conversations.createGroup(
                 name: state.name.isEmpty ? nil : state.name,
                 purpose: state.purpose.isEmpty ? nil : state.purpose,
+                inviteeActorIds: selectedActorUUIDs,
             )
-            // Invite each selected actor; every invitee confirms.
-            let selected = candidates.filter { state.selectedActorIds.contains($0.publicName) }
-            // Resolve actor ids from names via the cache (candidates carry
-            // display names only; the invitation API needs actor ids).
-            let context = ModelContext(app.container)
-            let cached = (try? context.fetch(FetchDescriptor<CachedActor>())) ?? []
-            let idByName = Dictionary(uniqueKeysWithValues: cached.map { ($0.publicName, $0.id) })
-            for candidate in selected {
-                guard let actorId = idByName[candidate.publicName] else { continue }
-                _ = try await app.conversations.invite(
-                    conversationId: result.conversationId,
-                    inviteeActorId: actorId,
-                )
-            }
             state.sentConversationId = result.conversationId
             loadError = nil
             state.step = .pending

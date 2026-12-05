@@ -1,6 +1,10 @@
 import SwiftUI
 import SwiftData
 
+private nonisolated struct AdvanceOnboardingWireBody: Codable, Sendable {
+    let to: String
+}
+
 /// Mira onboarding per skill §"Mira onboarding":
 ///
 ///   - After auth, sync creates or returns the Mira direct conversation.
@@ -142,13 +146,10 @@ public struct OnboardingChatView: View {
     /// creates the Mira conversation. Re-posting the current non-complete
     /// state is idempotent when discovery raced a prior creation.
     private func ensureOnboardingConversation(state: String) async throws {
-        struct Body: Codable, Sendable {
-            let to: String
-        }
         _ = try await app.http.send(
             Endpoints.advanceOnboarding(),
             method: "POST",
-            body: Body(to: state),
+            body: AdvanceOnboardingWireBody(to: state),
             as: OnboardingStatePayload.self,
         )
     }

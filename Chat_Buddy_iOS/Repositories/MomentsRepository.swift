@@ -1,8 +1,9 @@
 import Foundation
 import SwiftData
 
-/// Wire DTO for one moments page. Optional members stay forward
-/// compatible with servers that omit interactions/media on list routes.
+/// Wire DTO for one moments page. Supports both the Fastify `/v1/moments`
+/// feed envelope (`{ moment, reactionCount, commentCount, viewerInteractions }`)
+/// and flat test fixtures.
 nonisolated struct MomentsPageResponse: Codable, Sendable {
     let items: [MomentPageDTO]
     let nextCursor: String?
@@ -16,6 +17,78 @@ nonisolated struct MomentPageDTO: Codable, Sendable {
     let createdAt: Date
     let mediaAssets: [MomentAssetDTO]?
     let interactions: [MomentInteractionDTO]?
+    let reactionCount: Int?
+    let commentCount: Int?
+
+    private nonisolated struct NestedMomentRow: Codable, Sendable {
+        let id: String
+        let actorId: String
+        let content: String
+        let audiencePolicy: AnyJSON
+        let createdAt: Date
+        let mediaAssets: [MomentAssetDTO]?
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case moment
+        case reactionCount
+        case commentCount
+        case viewerInteractions
+        case id
+        case actorId
+        case content
+        case audiencePolicy
+        case createdAt
+        case mediaAssets
+        case interactions
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if container.contains(.moment) {
+            let nested = try container.decode(NestedMomentRow.self, forKey: .moment)
+            id = nested.id
+            actorId = nested.actorId
+            content = nested.content
+            audiencePolicy = try Self.normalizeAudiencePolicy(nested.audiencePolicy)
+            createdAt = nested.createdAt
+            mediaAssets = nested.mediaAssets
+            interactions = try container.decodeIfPresent([MomentInteractionDTO].self, forKey: .viewerInteractions)
+            reactionCount = try container.decodeIfPresent(Int.self, forKey: .reactionCount)
+            commentCount = try container.decodeIfPresent(Int.self, forKey: .commentCount)
+        } else {
+            id = try container.decode(String.self, forKey: .id)
+            actorId = try container.decode(String.self, forKey: .actorId)
+            content = try container.decode(String.self, forKey: .content)
+            let rawPolicy = try container.decode(AnyJSON.self, forKey: .audiencePolicy)
+            audiencePolicy = try Self.normalizeAudiencePolicy(rawPolicy)
+            createdAt = try container.decode(Date.self, forKey: .createdAt)
+            mediaAssets = try container.decodeIfPresent([MomentAssetDTO].self, forKey: .mediaAssets)
+            interactions = try container.decodeIfPresent([MomentInteractionDTO].self, forKey: .interactions)
+            reactionCount = try container.decodeIfPresent(Int.self, forKey: .reactionCount)
+            commentCount = try container.decodeIfPresent(Int.self, forKey: .commentCount)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(actorId, forKey: .actorId)
+        try container.encode(content, forKey: .content)
+        try container.encode(audiencePolicy, forKey: .audiencePolicy)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encodeIfPresent(mediaAssets, forKey: .mediaAssets)
+        try container.encodeIfPresent(interactions, forKey: .interactions)
+        try container.encodeIfPresent(reactionCount, forKey: .reactionCount)
+        try container.encodeIfPresent(commentCount, forKey: .commentCount)
+    }
+
+    private static func normalizeAudiencePolicy(_ raw: AnyJSON) throws -> String {
+        if case .object(let dict) = raw, case .string(let cls)? = dict["class"] {
+            return cls
+        }
+        return try raw.canonicalStringOrJSON()
+    }
 }
 
 nonisolated struct MomentAssetDTO: Codable, Sendable {
@@ -28,6 +101,73 @@ nonisolated struct MomentInteractionDTO: Codable, Sendable {
     let type: String
     let content: String?
     let createdAt: Date
+}
+
+private nonisolated struct InteractMomentWireBody: Codable, Sendable {
+    let type: String
+    let content: String?
+    let parentInteractionId: String?
+    let clientIdempotencyKey: String
+}
+
+private nonisolated struct InteractMomentNestedRow: Codable, Sendable {
+    let id: String
+    let type: String?
+    let content: String?
+}
+
+private nonisolated struct InteractMomentWireResponse: Codable, Sendable {
+    let id: String
+
+    private enum CodingKeys: String, CodingKey {
+        case interaction
+        case id
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if container.contains(.interaction) {
+            let nested = try container.decode(InteractMomentNestedRow.self, forKey: .interaction)
+            id = nested.id
+        } else {
+            id = try container.decode(String.self, forKey: .id)
+        }
+    }
+}
+
+private nonisolated struct DeleteMomentWireResponse: Codable, Sendable {
+    let ok: Bool?
+    let id: String?
+}
+
+private nonisolated struct ComposeMomentWireBody: Codable, Sendable {
+    let content: String
+    let audiencePolicy: AnyJSON
+    let mediaAssets: [MomentAssetDTO]
+    let sourceEventId: String?
+}
+
+private nonisolated struct ComposeMomentNestedRow: Codable, Sendable {
+    let id: String
+}
+
+private nonisolated struct ComposeMomentWireResponse: Codable, Sendable {
+    let id: String
+
+    private enum CodingKeys: String, CodingKey {
+        case moment
+        case id
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if container.contains(.moment) {
+            let nested = try container.decode(ComposeMomentNestedRow.self, forKey: .moment)
+            id = nested.id
+        } else {
+            id = try container.decode(String.self, forKey: .id)
+        }
+    }
 }
 
 /// Moments repository per skill §"Moments".
@@ -52,7 +192,7 @@ public actor MomentsRepository {
         self.lifetime = lifetime
     }
 
-    public struct MomentItem: Sendable, Equatable, Identifiable {
+    public nonisolated struct MomentItem: Sendable, Equatable, Identifiable {
         public let id: String
         public let actorId: String
         public let actorName: String
@@ -64,13 +204,13 @@ public actor MomentsRepository {
         public let reactions: [ReactionSummary]
         public let comments: [CommentRow]
 
-        public struct ReactionSummary: Sendable, Equatable {
+        public nonisolated struct ReactionSummary: Sendable, Equatable {
             public let kind: String
             public let count: Int
             public let includesMe: Bool
         }
 
-        public struct CommentRow: Sendable, Equatable, Identifiable {
+        public nonisolated struct CommentRow: Sendable, Equatable, Identifiable {
             public let id: String
             public let actorName: String
             public let content: String
@@ -78,7 +218,7 @@ public actor MomentsRepository {
         }
     }
 
-    public struct FeedPage: Sendable, Equatable {
+    public nonisolated struct FeedPage: Sendable, Equatable {
         public let items: [MomentItem]
         public let nextCursor: String?
     }
@@ -118,6 +258,7 @@ public actor MomentsRepository {
                 by: { $0.actorId },
             )
             let actor = actorIndex[dto.actorId]
+            let resolvedReactionCount = max(reactions.count, dto.reactionCount ?? 0)
             return MomentItem(
                 id: dto.id,
                 actorId: dto.actorId,
@@ -130,7 +271,7 @@ public actor MomentsRepository {
                 reactions: [
                     MomentItem.ReactionSummary(
                         kind: "reaction",
-                        count: reactions.count,
+                        count: resolvedReactionCount,
                         includesMe: reactions.values.contains {
                             $0.contains { RemoteActorIdentity.isHumanReactionActorId($0.actorId) }
                         },
@@ -202,21 +343,16 @@ public actor MomentsRepository {
         type: String,
         content: String? = nil,
     ) async throws -> String {
-        struct Body: Codable, Sendable {
-            let type: String
-            let content: String?
-            let parentInteractionId: String?
-        }
-        struct Response: Codable, Sendable {
-            let id: String
-            let type: String
-            let content: String?
-        }
         let response = try await http.send(
             Endpoints.momentInteraction(id: momentId),
             method: "POST",
-            body: Body(type: type, content: content, parentInteractionId: nil),
-            as: Response.self,
+            body: InteractMomentWireBody(
+                type: type,
+                content: content,
+                parentInteractionId: nil,
+                clientIdempotencyKey: UUID().uuidString,
+            ),
+            as: InteractMomentWireResponse.self,
         )
         if let me = await myActorId() {
             try await MainActor.run {
@@ -247,12 +383,11 @@ public actor MomentsRepository {
 
     /// Delete own post.
     public func delete(momentId: String) async throws {
-        struct Response: Codable, Sendable {}
         _ = try await http.send(
             Endpoints.momentDelete(id: momentId),
             method: "DELETE",
             body: Optional<EmptyBody>.none,
-            as: Response.self,
+            as: DeleteMomentWireResponse.self,
         )
         try await MainActor.run {
             try self.lifetime.performChecked(in: self.context) { context in
@@ -275,28 +410,20 @@ public actor MomentsRepository {
         mediaAssetIds: [String] = [],
         sourceEventId: String? = nil,
     ) async throws -> String {
-        struct Body: Codable, Sendable {
-            let content: String
-            let audiencePolicy: AnyJSON
-            let mediaAssetIds: [String]
-            let sourceEventId: String?
-        }
-        struct Response: Codable, Sendable { let id: String }
-
-        let body = Body(
+        let body = ComposeMomentWireBody(
             content: content,
             audiencePolicy: .object([
                 "class": .string(audienceClass),
                 "allowedActorIds": .array([]),
             ]),
-            mediaAssetIds: mediaAssetIds,
+            mediaAssets: mediaAssetIds.map { MomentAssetDTO(assetId: $0) },
             sourceEventId: sourceEventId,
         )
         let response = try await http.send(
             Endpoints.moments(),
             method: "POST",
             body: body,
-            as: Response.self,
+            as: ComposeMomentWireResponse.self,
         )
         return response.id
     }

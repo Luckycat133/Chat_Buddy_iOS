@@ -24,11 +24,12 @@ private nonisolated struct CreateGroupWireBody: Codable, Sendable {
     let type: String
     let publicName: String?
     let purpose: String?
+    let inviteeActorIds: [String]
 }
 
 private nonisolated struct CreateGroupWireResponse: Codable, Sendable {
     let id: String
-    let status: String
+    let status: String?
 }
 
 private nonisolated struct InviteActorWireBody: Codable, Sendable {
@@ -40,7 +41,7 @@ private nonisolated struct InviteActorWireResponse: Codable, Sendable {
 }
 
 private nonisolated struct InvitationDecisionWireBody: Codable, Sendable {
-    let accept: Bool
+    let decision: String
 }
 
 private nonisolated struct InvitationDecisionWireResponse: Codable, Sendable {
@@ -73,7 +74,7 @@ public actor ConversationRepository {
         http: HTTPClient,
         context: ModelContext,
         outbox: OutboxStore,
-        accountIdProvider: @escaping @Sendable () async -> String?,
+        accountIdProvider: @escaping @Sendable () async -> String? = { nil },
         lifetime: CloudAccountLifetime? = nil,
     ) {
         self.http = http
@@ -83,7 +84,7 @@ public actor ConversationRepository {
         self.lifetime = lifetime
     }
 
-    public struct ConversationListItem: Sendable, Equatable, Identifiable {
+    public nonisolated struct ConversationListItem: Sendable, Equatable, Identifiable {
         public let id: String
         public let type: String
         public let publicName: String?
@@ -97,9 +98,9 @@ public actor ConversationRepository {
             type: String,
             publicName: String?,
             unreadCount: Int,
+            lastReadSequence: Int? = nil,
             lastMessagePreview: String?,
             lastActivityAt: Date?,
-            lastReadSequence: Int? = nil,
         ) {
             self.id = id
             self.type = type
@@ -111,12 +112,12 @@ public actor ConversationRepository {
         }
     }
 
-    public struct CreateGroupResult: Sendable, Equatable {
+    public nonisolated struct CreateGroupResult: Sendable, Equatable {
         public let conversationId: String
         public let status: String
     }
 
-    public struct InvitationRow: Sendable, Equatable, Identifiable {
+    public nonisolated struct InvitationRow: Sendable, Equatable, Identifiable {
         public let id: String
         public let conversationId: String
         public let inviteeActorId: String
@@ -124,7 +125,7 @@ public actor ConversationRepository {
         public let status: String
     }
 
-    public struct SendResult: Sendable, Equatable {
+    public nonisolated struct SendResult: Sendable, Equatable {
         public let accepted: Bool
         public let conflict: Bool
         public let messageId: String?
@@ -145,9 +146,9 @@ public actor ConversationRepository {
                 type: $0.type,
                 publicName: $0.publicName,
                 unreadCount: $0.unreadCount ?? 0,
+                lastReadSequence: $0.lastReadSequence,
                 lastMessagePreview: $0.lastMessagePreview,
                 lastActivityAt: $0.createdAt,
-                lastReadSequence: $0.lastReadSequence,
             )
         }
     }
@@ -164,14 +165,23 @@ public actor ConversationRepository {
         return response.items
     }
 
-    public func createGroup(name: String?, purpose: String?) async throws -> CreateGroupResult {
+    public func createGroup(
+        name: String?,
+        purpose: String?,
+        inviteeActorIds: [String] = [],
+    ) async throws -> CreateGroupResult {
         let response = try await http.send(
             Endpoints.conversations,
             method: "POST",
-            body: CreateGroupWireBody(type: "group", publicName: name, purpose: purpose),
+            body: CreateGroupWireBody(
+                type: "group",
+                publicName: name,
+                purpose: purpose,
+                inviteeActorIds: inviteeActorIds,
+            ),
             as: CreateGroupWireResponse.self,
         )
-        return CreateGroupResult(conversationId: response.id, status: response.status)
+        return CreateGroupResult(conversationId: response.id, status: response.status ?? "pending")
     }
 
     public func invite(conversationId: String, inviteeActorId: String) async throws -> String {
@@ -188,7 +198,7 @@ public actor ConversationRepository {
         let response = try await http.send(
             Endpoints.invitationDecision(id: id),
             method: "POST",
-            body: InvitationDecisionWireBody(accept: accept),
+            body: InvitationDecisionWireBody(decision: accept ? "accepted" : "declined"),
             as: InvitationDecisionWireResponse.self,
         )
         return response.status

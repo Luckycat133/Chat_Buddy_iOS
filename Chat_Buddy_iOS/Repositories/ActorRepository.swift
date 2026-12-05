@@ -2,6 +2,14 @@ import Foundation
 import SwiftData
 import os
 
+private nonisolated struct ActorsListWireResponse: Codable, Sendable {
+    let items: [RemoteActorDTO]
+}
+
+private nonisolated struct ActorDetailWireResponse: Codable, Sendable {
+    let actor: RemoteActorDTO
+}
+
 /// Repository actor that:
 ///   - Reads from SwiftData cache for offline rendering.
 ///   - Falls back to network fetch on miss; updates cache.
@@ -32,7 +40,7 @@ public actor ActorRepository {
             }
         }
         do {
-            let remote = try await http.get(Endpoints.actors, as: ActorsListResponse.self)
+            let remote = try await http.get(Endpoints.actors, as: ActorsListWireResponse.self)
             try await MainActor.run {
                 try self.lifetime.performChecked(in: self.context) { context in
                     for dto in remote.items {
@@ -72,7 +80,7 @@ public actor ActorRepository {
     private func refresh(actorId: String) async throws -> CachedActor {
         let dto = try await http.get(
             Endpoints.actor(id: actorId),
-            as: ActorDetailResponse.self,
+            as: ActorDetailWireResponse.self,
         )
         try await MainActor.run {
             try self.lifetime.performChecked(in: self.context) { context in
@@ -82,13 +90,5 @@ public actor ActorRepository {
             }
         }
         return CachedActor(remote: dto.actor)
-    }
-
-    private struct ActorsListResponse: Codable, Sendable {
-        let items: [RemoteActorDTO]
-    }
-
-    private struct ActorDetailResponse: Codable, Sendable {
-        let actor: RemoteActorDTO
     }
 }
