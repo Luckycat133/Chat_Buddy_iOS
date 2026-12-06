@@ -116,7 +116,7 @@ private nonisolated struct InteractMomentNestedRow: Codable, Sendable {
     let content: String?
 }
 
-private nonisolated struct InteractMomentWireResponse: Codable, Sendable {
+private nonisolated struct InteractMomentWireResponse: Decodable, Sendable {
     let id: String
 
     private enum CodingKeys: String, CodingKey {
@@ -151,7 +151,7 @@ private nonisolated struct ComposeMomentNestedRow: Codable, Sendable {
     let id: String
 }
 
-private nonisolated struct ComposeMomentWireResponse: Codable, Sendable {
+private nonisolated struct ComposeMomentWireResponse: Decodable, Sendable {
     let id: String
 
     private enum CodingKeys: String, CodingKey {

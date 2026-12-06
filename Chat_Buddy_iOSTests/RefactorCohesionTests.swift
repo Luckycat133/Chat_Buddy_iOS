@@ -370,6 +370,7 @@ final class RefactorCohesionTests: XCTestCase {
                 avatarAssetId: nil,
                 templateId: nil,
                 status: "active",
+                updatedAt: Date(timeIntervalSince1970: 10),
             ),
         )
         firstCtx.insert(
