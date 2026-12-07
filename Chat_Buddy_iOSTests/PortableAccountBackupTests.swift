@@ -462,7 +462,7 @@ final class PortableAccountBackupTests: XCTestCase {
         let old = try EventApplier.archiveRestoreFence(conversationId: id, in: context)
         let summary = ConversationRepository.ConversationListItem(
             id: id, type: "direct", publicName: "Archived direct", unreadCount: 0,
-            lastMessagePreview: nil, lastActivityAt: date, lastReadSequence: 0)
+            lastReadSequence: 0, lastMessagePreview: nil, lastActivityAt: date)
         deleted.deletedAt = date.addingTimeInterval(10)
         try context.save()
         XCTAssertThrowsError(try EventApplier.cacheArchiveMergeRows(conversationId: id, summary: summary,

@@ -25,7 +25,7 @@ final class RefactorCohesionTests: XCTestCase {
             replyToMessageId: "reply-root",
             burstId: "burst-1",
             status: "accepted",
-            createdAt: Date(timeIntervalSince1970: Double(1_000 + sequence)),
+            createdAt: Date(timeIntervalSince1970: Double(1_000) + Double(sequence)),
             editedAt: editedAt,
             deletedAt: nil,
         )
@@ -370,6 +370,7 @@ final class RefactorCohesionTests: XCTestCase {
                 avatarAssetId: nil,
                 templateId: nil,
                 status: "active",
+                updatedAt: Date(timeIntervalSince1970: 10),
             ),
         )
         firstCtx.insert(
