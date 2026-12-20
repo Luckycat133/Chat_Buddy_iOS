@@ -18,6 +18,18 @@ nonisolated struct ArchiveReadbackWindow: Codable, Sendable, Equatable {
 struct ArchiveReadbackStore {
     static let keyPrefix = "cloud.archive-readback:"
 
+    private enum WindowCodec {
+        nonisolated static func encode(_ window: ArchiveReadbackWindow) throws -> Data {
+            let encoder = JSONEncoder()
+            return try encoder.encode(window)
+        }
+
+        nonisolated static func decode(from data: Data) throws -> ArchiveReadbackWindow {
+            let decoder = JSONDecoder()
+            return try decoder.decode(ArchiveReadbackWindow.self, from: data)
+        }
+    }
+
     let context: ModelContext
 
     func retain(_ receipt: PortableBackupMergeService.Receipt) throws {

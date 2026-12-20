@@ -279,8 +279,12 @@ public nonisolated struct EmptyResponse: Decodable, Sendable, Equatable {
 }
 
 extension JSONDecoder {
-    /// Returns a fresh `JSONDecoder` configured with `.iso8601WithFractional`
-    /// so callers avoid sharing mutable decoder state across actors.
+    /// Returns a fresh `JSONDecoder` configured with `.iso8601WithFractional`.
+    ///
+    /// Caching a single `JSONDecoder` instance across actors is avoided because
+    /// `JSONDecoder` is not `Sendable` and callers may mutate decoder state.
+    /// Per-call allocation keeps concurrency safe while trading a small heap
+    /// allocation per request/envelope decode.
     nonisolated public static var iso8601WithFractional: JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601WithFractional
@@ -290,8 +294,9 @@ extension JSONDecoder {
 
 extension JSONDecoder.DateDecodingStrategy {
     /// ISO-8601 with optional fractional seconds — matches the server's
-    /// `Date.toISOString()` output. Instantiates formatters per decode so
-    /// the `@Sendable` strategy closure never shares non-Sendable NSObject state.
+    /// `Date.toISOString()` output. `ISO8601DateFormatter` is not `Sendable` and
+    /// mutates internal state during parsing, so sharing a static formatter across
+    /// actors risks data races; instantiating per decode guarantees isolation.
     nonisolated public static var iso8601WithFractional: JSONDecoder.DateDecodingStrategy {
         .custom { decoder in
             let container = try decoder.singleValueContainer()

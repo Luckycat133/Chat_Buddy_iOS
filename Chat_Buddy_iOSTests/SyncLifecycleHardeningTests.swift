@@ -321,4 +321,85 @@ struct SyncLifecycleHardeningTests {
         #expect(disconnectedState == .idle)
         #expect(socket.currentCancelCount == 1)
     }
+
+    @Test("EventApplier skips unknown tables and rejects malformed upsert payloads")
+    func eventApplierUnknownTablesAndMalformedPayloads() throws {
+        let container = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
+        let context = ModelContext(container)
+
+        let unknownPayloadData = try JSONEncoder().encode(["hello": "world"])
+        let unknownEnvelope = SyncCoordinator.ServerEnvelope(
+            cursor: "cur-unknown",
+            upserts: [
+                SyncUpsert(
+                    table: "future_sync_table",
+                    id: "row-1",
+                    payload: ServerPayload(data: unknownPayloadData),
+                ),
+            ],
+            tombstones: [],
+            serverTime: Date(timeIntervalSince1970: 1_700_000_000),
+            hasMore: false,
+        )
+        let result = try EventApplier.apply(envelope: unknownEnvelope, in: context)
+        #expect(result.skippedTables == ["future_sync_table"])
+        #expect(result.reconciledIdempotencyKeys.isEmpty)
+
+        let malformedPayloadData = try JSONEncoder().encode(["unexpected": 123])
+        let malformedEnvelope = SyncCoordinator.ServerEnvelope(
+            cursor: "cur-bad",
+            upserts: [
+                SyncUpsert(
+                    table: SyncTable.messages.rawValue,
+                    id: "msg-bad",
+                    payload: ServerPayload(data: malformedPayloadData),
+                ),
+            ],
+            tombstones: [],
+            serverTime: Date(timeIntervalSince1970: 1_700_000_000),
+            hasMore: false,
+        )
+        #expect(throws: (any Error).self) {
+            try EventApplier.apply(envelope: malformedEnvelope, in: context)
+        }
+    }
+
+    @Test("ArchiveReadbackStore retains, verifies, and rejects corrupted readback rows")
+    func archiveReadbackStoreLifecycleAndCorruption() throws {
+        let container = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
+        let context = ModelContext(container)
+        let store = ArchiveReadbackStore(context: context)
+
+        let conversationId = UUID().uuidString
+        let zeroGroup = PortableBackupMergeService.Counts.Group(insert: 0, skip: 0, conflict: 0)
+        let receipt = PortableBackupMergeService.Receipt(
+            archiveSha256: String(repeating: "a", count: 64),
+            counts: PortableBackupMergeService.Counts(
+                conversations: zeroGroup,
+                messages: zeroGroup,
+                attachments: zeroGroup,
+            ),
+            affectedConversationIds: [conversationId],
+            affectedConversationStarts: [conversationId: 10],
+            restoredConversationIds: nil,
+            restoredAt: nil,
+        )
+        try store.retain(receipt)
+
+        let pending = try store.loadPending()
+        #expect(pending.count == 1)
+        #expect(pending.first?.conversationId == conversationId)
+        #expect(pending.first?.start == 10)
+
+        if let window = pending.first {
+            let row = try store.verifyUnchanged(window)
+            #expect(row.key == ArchiveReadbackStore.keyPrefix + conversationId)
+
+            row.value = "{not-valid-json"
+            try context.save()
+            #expect(throws: (any Error).self) {
+                _ = try store.loadPending()
+            }
+        }
+    }
 }

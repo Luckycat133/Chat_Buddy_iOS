@@ -47,7 +47,7 @@ Background refresh is opportunistic: iOS decides when `BackgroundTasks` run, so 
 3. The project uses standard iOS frameworks and requires no complex third-party setup.
 4. Set your run destination and hit `Cmd + R`.
 
-Pull requests are also built and unit-tested on GitHub Actions using the macOS 26 runner and Xcode 26.5 (244 unit tests across 26 suites passing on CI as of `v0.11.2`).
+Pull requests are also built and unit-tested on GitHub Actions using the macOS 26 runner and Xcode 26.5 (35 unit-test files in `Chat_Buddy_iOSTests`, with 296+ tests verified on Simulator prior to Round 4/5 refactoring; the previous `v0.11.2` CI baseline was 244 tests across 26 suites).
 
 ### Terminal Build & Test
 

@@ -75,13 +75,27 @@ struct WebSearchTool: AITool {
         var data = Data()
         data.reserveCapacity(initialCapacity)
 
+        let chunkSize = 16_384
+        var chunk = Data()
+        chunk.reserveCapacity(chunkSize)
         var iterator = asyncBytes.makeAsyncIterator()
         while let byte = try await iterator.next() {
             try Task.checkCancellation()
-            if data.count + 1 > Self.maxResponseBytes {
+            chunk.append(byte)
+            if chunk.count == chunkSize {
+                if data.count + chunk.count > Self.maxResponseBytes {
+                    return "Search response exceeded size limit."
+                }
+                data.append(chunk)
+                chunk.removeAll(keepingCapacity: true)
+            }
+        }
+        if !chunk.isEmpty {
+            try Task.checkCancellation()
+            if data.count + chunk.count > Self.maxResponseBytes {
                 return "Search response exceeded size limit."
             }
-            data.append(byte)
+            data.append(chunk)
         }
 
         let decoded = try Self.responseDecoder.decode(DDGResponse.self, from: data)

@@ -326,13 +326,9 @@ public enum EventApplier {
         )
     }
 
-    private static let decoder: JSONDecoder = {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601WithFractional
-        return d
-    }()
-
     private static func decode<T: Decodable>(_ type: T.Type, upsert: SyncUpsert) throws -> T {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601WithFractional
         do {
             return try decoder.decode(T.self, from: upsert.payload.data)
         } catch {
