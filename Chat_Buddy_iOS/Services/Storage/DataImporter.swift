@@ -194,13 +194,15 @@ struct DataImporter {
         }
 
         if count > 0 || images.isEmpty {
-            let existing = try fileManager.contentsOfDirectory(
-                at: directory,
-                includingPropertiesForKeys: nil,
-                options: [.skipsHiddenFiles]
-            )
-            for file in existing where !file.hasDirectoryPath && file.lastPathComponent != "_import_tmp" {
-                try? fileManager.removeItem(at: file)
+            if !hasUnsafeEntry {
+                let existing = try fileManager.contentsOfDirectory(
+                    at: directory,
+                    includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles]
+                )
+                for file in existing where !file.hasDirectoryPath && file.lastPathComponent != "_import_tmp" {
+                    try? fileManager.removeItem(at: file)
+                }
             }
 
             let imported = try fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: [.isSymbolicLinkKey])
