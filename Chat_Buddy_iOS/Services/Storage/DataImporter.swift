@@ -158,7 +158,7 @@ struct DataImporter {
         let fileManager = FileManager.default
         let directory = MomentsStore.momentsDirectory()
 
-        let tempDir = directory.appendingPathComponent("_import_tmp")
+        let tempDir = directory.appendingPathComponent("_import_tmp_\(UUID().uuidString)")
         try? fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: tempDir) }
 
@@ -166,7 +166,10 @@ struct DataImporter {
         var hasUnsafeEntry = false
         for (filename, data) in images {
             let safeName = URL(fileURLWithPath: filename).lastPathComponent
-            guard !safeName.isEmpty, safeName != ".", safeName != ".." else { continue }
+            guard !safeName.isEmpty, safeName != ".", safeName != ".." else {
+                hasUnsafeEntry = true
+                continue
+            }
             if filename.contains("/") || filename.contains("\\") || filename == "." || filename == ".." {
                 hasUnsafeEntry = true
                 continue
@@ -203,20 +206,20 @@ struct DataImporter {
                 for file in existing where !file.hasDirectoryPath && file.lastPathComponent != "_import_tmp" {
                     try? fileManager.removeItem(at: file)
                 }
-            }
 
-            let imported = try fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: [.isSymbolicLinkKey])
-            for file in imported {
-                let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey])
-                if values?.isSymbolicLink == true { continue }
-                let dest = directory.appendingPathComponent(file.lastPathComponent)
-                do {
-                    if fileManager.fileExists(atPath: dest.path) {
-                        try fileManager.removeItem(at: dest)
+                let imported = try fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: [.isSymbolicLinkKey])
+                for file in imported {
+                    let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey])
+                    if values?.isSymbolicLink == true { continue }
+                    let dest = directory.appendingPathComponent(file.lastPathComponent)
+                    do {
+                        if fileManager.fileExists(atPath: dest.path) {
+                            try fileManager.removeItem(at: dest)
+                        }
+                        try fileManager.moveItem(at: file, to: dest)
+                    } catch {
+                        hasUnsafeEntry = true
                     }
-                    try fileManager.moveItem(at: file, to: dest)
-                } catch {
-                    hasUnsafeEntry = true
                 }
             }
         }

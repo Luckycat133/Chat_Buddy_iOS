@@ -103,67 +103,82 @@ struct MomentCardView: View {
 
     private func singlePhoto(_ filename: String) -> some View {
         let url = store.imageURL(for: filename)
-        return Group {
-            #if os(iOS)
-            if let ui = Self.cachedImage(for: url) {
-                Image(uiImage: ui)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: 220)
-                    .clipped()
-            } else {
-                Color.gray.opacity(0.2).frame(height: 160)
-            }
-            #else
-            Color.gray.opacity(0.2).frame(height: 160)
-            #endif
-        }
+        return AsyncMomentPhotoView(url: url, maxPixelSize: 880, height: 220, fallbackHeight: 160)
     }
 
     private func gridPhoto(_ filename: String) -> some View {
         let url = store.imageURL(for: filename)
-        return Group {
-            #if os(iOS)
-            if let ui = Self.cachedImage(for: url) {
-                Image(uiImage: ui)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: 110)
-                    .clipped()
-            } else {
-                Color.gray.opacity(0.2).frame(height: 110)
-            }
-            #else
-            Color.gray.opacity(0.2).frame(height: 110)
-            #endif
-        }
+        return AsyncMomentPhotoView(url: url, maxPixelSize: 520, height: 110, fallbackHeight: 110)
     }
 
     #if os(iOS)
-    private static let imageCache: NSCache<NSURL, UIImage> = {
-        let cache = NSCache<NSURL, UIImage>()
+    private struct AsyncMomentPhotoView: View {
+        let url: URL
+        let maxPixelSize: CGFloat
+        let height: CGFloat
+        let fallbackHeight: CGFloat
+
+        @State private var image: UIImage?
+
+        var body: some View {
+            Group {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: height)
+                        .clipped()
+                } else {
+                    Color.gray.opacity(0.2)
+                        .frame(height: fallbackHeight)
+                }
+            }
+            .task(id: url) {
+                let cacheKey = "\(url.absoluteString)#\(Int(maxPixelSize))" as NSString
+                if let cached = MomentCardView.imageCache.object(forKey: cacheKey) {
+                    image = cached
+                    return
+                }
+                let targetURL = url
+                let maxDimension = maxPixelSize
+                let loaded: UIImage? = await Task.detached(priority: .utility) {
+                    MomentCardView.loadDownsampledImage(at: targetURL, maxPixelSize: maxDimension)
+                }.value
+                guard !Task.isCancelled else { return }
+                if let loaded {
+                    let cost = loaded.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+                    MomentCardView.imageCache.setObject(loaded, forKey: cacheKey, cost: cost)
+                    image = loaded
+                }
+            }
+        }
+    }
+
+    private static let imageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 96
         cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
 
-    private static func cachedImage(for url: URL) -> UIImage? {
-        let key = url as NSURL
-        if let cached = imageCache.object(forKey: key) {
-            return cached
-        }
-        guard let data = try? Data(contentsOf: url),
-              let image = UIImage(data: data) else {
+    private static func loadDownsampledImage(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
+        guard url.isFileURL else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) else {
             return nil
         }
-        let cost: Int
-        if let cgImage = image.cgImage {
-            cost = cgImage.bytesPerRow * cgImage.height
-        } else {
-            cost = data.count
+        let downsampleOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, downsampleOptions as CFDictionary) else {
+            return nil
         }
-        imageCache.setObject(image, forKey: key, cost: cost)
-        return image
+        return UIImage(cgImage: cgImage)
     }
     #endif
 

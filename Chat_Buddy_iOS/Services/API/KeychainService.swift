@@ -75,6 +75,7 @@ enum KeychainService {
 
         var biometricAccessControl: SecAccessControl?
         var existingAccessControl: SecAccessControl?
+        var existingAccessible: CFString?
         if requireBiometric {
             var error: Unmanaged<CFError>?
             guard let accessControl = SecAccessControlCreateWithFlags(
@@ -112,10 +113,26 @@ enum KeychainService {
 
         case errSecParam, errSecInvalidItemRef:
             // Access-control transitions (e.g., non-biometric <-> biometric) can reject
-            // in-place SecItemUpdate; preserve existing data as rollback before replacing.
-            let existingData = try? copyExistingData(for: key, context: context)
-            existingAccessControl = copyExistingAccessControl(for: key, context: context)
-            let deleteStatus = SecItemDelete(query as CFDictionary)
+            // in-place SecItemUpdate; preserve existing data and attributes as rollback before replacing.
+            let existingData: Data?
+            do {
+                existingData = try copyExistingData(for: key, context: context)
+            } catch {
+                logger.warning("Failed to read existing data before replacement for key \(key): \(error.localizedDescription)")
+                existingData = nil
+            }
+            let existingAttrs = copyExistingAttributes(for: key, context: context)
+            existingAccessControl = existingAttrs.accessControl
+            existingAccessible = existingAttrs.accessible
+            guard existingData != nil || existingAccessControl != nil else {
+                logger.error("Aborting Keychain replacement for key \(key): unable to read existing item before delete")
+                throw KeychainError.itemUpdateFailed(updateStatus)
+            }
+            var deleteQuery = query
+            if let authContext = context {
+                deleteQuery[kSecUseAuthenticationContext] = authContext
+            }
+            let deleteStatus = SecItemDelete(deleteQuery as CFDictionary)
             guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
                 logger.error("Failed to replace item during access-control update for key \(key): \(deleteStatus)")
                 throw KeychainError.itemDeleteFailed(deleteStatus)
@@ -125,7 +142,7 @@ enum KeychainService {
                 if let existingData {
                     var rollbackQuery = query
                     rollbackQuery[kSecValueData] = existingData
-                    rollbackQuery[kSecAttrAccessible] = accessible
+                    rollbackQuery[kSecAttrAccessible] = existingAccessible ?? accessible
                     if let biometricAccessControl, requireBiometric {
                         rollbackQuery[kSecAttrAccessControl] = biometricAccessControl
                     } else if let existingAccessControl {
@@ -149,7 +166,7 @@ enum KeychainService {
         }
     }
 
-    private static func copyExistingAccessControl(for key: String, context: LAContext? = nil) -> SecAccessControl? {
+    private static func copyExistingAttributes(for key: String, context: LAContext? = nil) -> (accessControl: SecAccessControl?, accessible: CFString?) {
         var query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrAccount: key,
@@ -164,16 +181,23 @@ enum KeychainService {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status == errSecSuccess,
               let attributes = result as? [CFString: Any] else {
-            return nil
+            return (nil, nil)
+        }
+        let accessible: CFString?
+        if let rawAccessible = attributes[kSecAttrAccessible] {
+            let cfAccessible = rawAccessible as CFTypeRef
+            accessible = (CFGetTypeID(cfAccessible) == CFStringGetTypeID()) ? (cfAccessible as! CFString) : nil
+        } else {
+            accessible = nil
         }
         guard let rawAccessControl = attributes[kSecAttrAccessControl] else {
-            return nil
+            return (nil, accessible)
         }
         let cfValue = rawAccessControl as CFTypeRef
         guard CFGetTypeID(cfValue) == SecAccessControlGetTypeID() else {
-            return nil
+            return (nil, accessible)
         }
-        return (cfValue as! SecAccessControl)
+        return (cfValue as! SecAccessControl, accessible)
     }
 
     private static func copyExistingData(for key: String, context: LAContext? = nil) throws -> Data? {

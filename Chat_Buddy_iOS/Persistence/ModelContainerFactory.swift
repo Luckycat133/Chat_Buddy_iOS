@@ -43,8 +43,12 @@ public enum ModelContainerFactory {
             let previous = ModelConfiguration("ChatBuddyCloudCache", schema: schema)
             if previous.url.standardizedFileURL != storeURL.standardizedFileURL,
                FileManager.default.fileExists(atPath: previous.url.path) {
-                let legacy = try ModelContainer(for: schema, configurations: [previous])
-                try migrateLegacyOutbox(accountId: accountId, from: legacy, to: destination)
+                do {
+                    let legacy = try ModelContainer(for: schema, configurations: [previous])
+                    try migrateLegacyOutbox(accountId: accountId, from: legacy, to: destination)
+                } catch {
+                    // Preserve destination cache if legacy outbox store cannot be opened or migrated.
+                }
             }
         }
         return destination
@@ -59,7 +63,18 @@ public enum ModelContainerFactory {
         let descriptor = FetchDescriptor<OutboxMutation>(predicate: #Predicate { $0.accountId == accountId })
         let pending = try source.fetch(descriptor)
         guard !pending.isEmpty else { return }
-        let existing = Dictionary(uniqueKeysWithValues: try target.fetch(descriptor).map { ($0.id, $0) })
+        let existingRows = try target.fetch(descriptor)
+        var existing: [String: OutboxMutation] = [:]
+        existing.reserveCapacity(existingRows.count)
+        for row in existingRows {
+            if let prior = existing[row.id] {
+                guard prior.idempotencyKey == row.idempotencyKey, prior.method == row.method,
+                      prior.path == row.path, prior.bodyData == row.bodyData
+                else { throw CocoaError(.fileWriteFileExists) }
+                continue
+            }
+            existing[row.id] = row
+        }
         for row in pending {
             if let saved = existing[row.id] {
                 guard saved.idempotencyKey == row.idempotencyKey, saved.method == row.method,

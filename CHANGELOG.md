@@ -15,6 +15,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Preserve active navigation/route state across sync and lifecycle transitions without resetting user context.
 - Cancel in-flight reconnect tasks on disconnect/teardown and generation changes so stale sockets cannot reschedule reconnects.
 - Cap HTTP error response body reads in `HTTPClient` to prevent unbounded memory growth on large error payloads.
+- Preserve Keychain accessibility attributes and log read failures during `errSecParam` / `errSecInvalidItemRef` rollback.
+- Isolate Moments import staging per UUID and mark malformed/empty filenames as unsafe to prevent accidental wipe.
+- Deduplicate `OutboxMutation` rows during `ModelContainerFactory.migrateLegacyOutbox` while preserving conflict checks.
+- Load and downsample Moments feed images off the main actor via `AsyncMomentPhotoView` and `CGImageSource`.
 
 ## [0.11.9] - 2026-12-02
 
