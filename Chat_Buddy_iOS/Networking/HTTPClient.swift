@@ -62,9 +62,7 @@ public actor HTTPClient {
         self.lifetime = lifetime
         self.accountId = accountId
         self.ownsURLSession = ownsURLSession
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601WithFractional
-        self.decoder = decoder
+        self.decoder = .iso8601WithFractional
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601WithFractional
         self.encoder = encoder
@@ -170,7 +168,7 @@ public actor HTTPClient {
             data: data,
             requestId: headerValue(response: response, name: "x-request-id"),
         )
-        if let empty = EmptyResponse() as? T {
+        if T.self == EmptyResponse.self, let empty = EmptyResponse() as? T {
             return empty
         }
         do {
@@ -278,6 +276,16 @@ public nonisolated struct EmptyBody: Codable, Sendable, Equatable {
 
 public nonisolated struct EmptyResponse: Decodable, Sendable, Equatable {
     public init() {}
+}
+
+extension JSONDecoder {
+    /// Returns a fresh `JSONDecoder` configured with `.iso8601WithFractional`
+    /// so callers avoid sharing mutable decoder state across actors.
+    nonisolated public static var iso8601WithFractional: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601WithFractional
+        return decoder
+    }
 }
 
 extension JSONDecoder.DateDecodingStrategy {

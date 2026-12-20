@@ -77,10 +77,12 @@ public final class LegacyImporter {
         if let array = object as? [[String: Any]] {
             sessions = array
         } else if let wrapper = object as? [String: Any] {
-            if let embedded = wrapper.values.first(where: { $0 is [[String: Any]] }) as? [[String: Any]] {
+            let wrapperKeys = ["sessions", "conversations", "items", "data"]
+            if let prioritized = wrapperKeys.lazy.compactMap({ wrapper[$0] as? [[String: Any]] }).first {
+                sessions = prioritized
+            } else if let fallbackKey = wrapper.keys.sorted().first(where: { wrapper[$0] is [[String: Any]] }),
+                      let embedded = wrapper[fallbackKey] as? [[String: Any]] {
                 sessions = embedded
-            } else if let array = object as? [Any] {
-                return SessionStats(conversations: array.count, messages: 0)
             } else {
                 return SessionStats(conversations: wrapper.count, messages: 0)
             }

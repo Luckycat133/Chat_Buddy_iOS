@@ -9,6 +9,7 @@ enum KeychainError: LocalizedError {
     case itemAddFailed(OSStatus)
     case itemUpdateFailed(OSStatus)
     case itemDeleteFailed(OSStatus)
+    case unexpectedStatus(OSStatus)
     case itemNotFound
     case unexpectedData
     case biometricNotAvailable
@@ -27,6 +28,8 @@ enum KeychainError: LocalizedError {
             return "Failed to update item in keychain: \(status)"
         case .itemDeleteFailed(let status):
             return "Failed to delete item from keychain: \(status)"
+        case .unexpectedStatus(let status):
+            return "Unexpected keychain status: \(status)"
         case .itemNotFound:
             return "Item not found in keychain"
         case .unexpectedData:
@@ -51,12 +54,20 @@ enum KeychainService {
             throw KeychainError.encodingFailed
         }
 
-        let baseQuery: [CFString: Any] = [
+        let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrAccount: key,
-            kSecAttrService: service,
+            kSecAttrService: service
+        ]
+
+        var attributesToUpdate: [CFString: Any] = [
+            kSecValueData: data,
             kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         ]
+
+        var addQuery = query
+        addQuery[kSecValueData] = data
+        addQuery[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
 
         if requireBiometric {
             var error: Unmanaged<CFError>?
@@ -70,29 +81,67 @@ enum KeychainService {
                 throw KeychainError.accessControlCreationFailed
             }
 
-            var query = baseQuery
-            query[kSecAttrAccessControl] = accessControl
-            query[kSecValueData] = data
-
-            SecItemDelete(baseQuery as CFDictionary)
-
-            let status = SecItemAdd(query as CFDictionary, nil)
-            if status != errSecSuccess {
-                logger.error("Failed to add biometric-protected item: \(status)")
-                throw KeychainError.itemAddFailed(status)
-            }
+            attributesToUpdate[kSecAttrAccessControl] = accessControl
+            addQuery[kSecAttrAccessControl] = accessControl
         } else {
-            SecItemDelete(baseQuery as CFDictionary)
-
-            var query = baseQuery
-            query[kSecValueData] = data
-
-            let status = SecItemAdd(query as CFDictionary, nil)
-            if status != errSecSuccess {
-                logger.error("Failed to add item: \(status)")
-                throw KeychainError.itemAddFailed(status)
-            }
+            attributesToUpdate[kSecAttrAccessControl] = kCFNull
         }
+
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
+        switch updateStatus {
+        case errSecSuccess:
+            return
+
+        case errSecItemNotFound:
+            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            if addStatus != errSecSuccess {
+                logger.error("Failed to add item for key \(key): \(addStatus)")
+                throw KeychainError.itemAddFailed(addStatus)
+            }
+
+        case errSecParam, errSecInvalidItemRef:
+            // Access-control transitions (e.g., non-biometric <-> biometric) can reject
+            // in-place SecItemUpdate; preserve existing data as rollback before replacing.
+            let existingData = try? copyExistingData(for: key)
+            let deleteStatus = SecItemDelete(query as CFDictionary)
+            guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
+                logger.error("Failed to replace item during access-control update for key \(key): \(deleteStatus)")
+                throw KeychainError.itemDeleteFailed(deleteStatus)
+            }
+            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            if addStatus != errSecSuccess {
+                if let existingData {
+                    var rollbackQuery = query
+                    rollbackQuery[kSecValueData] = existingData
+                    _ = SecItemAdd(rollbackQuery as CFDictionary, nil)
+                }
+                logger.error("Failed to add updated item for key \(key): \(addStatus)")
+                throw KeychainError.itemAddFailed(addStatus)
+            }
+
+        default:
+            logger.error("Failed to update item for key \(key): \(updateStatus)")
+            throw KeychainError.itemUpdateFailed(updateStatus)
+        }
+    }
+
+    private static func copyExistingData(for key: String) throws -> Data? {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrAccount: key,
+            kSecAttrService: service,
+            kSecReturnData: true,
+            kSecMatchLimit: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound {
+            return nil
+        }
+        guard status == errSecSuccess else {
+            throw KeychainError.unexpectedStatus(status)
+        }
+        return result as? Data
     }
 
     static func get(_ key: String, context: LAContext? = nil) throws -> String? {
@@ -133,7 +182,7 @@ enum KeychainService {
 
         default:
             logger.error("Keychain error for key \(key): \(status)")
-            return nil
+            throw KeychainError.unexpectedStatus(status)
         }
     }
 

@@ -321,12 +321,8 @@ public nonisolated final class KeychainStore: @unchecked Sendable {
         value: Value,
         accessControl: AccessControl = .afterFirstUnlockThisDeviceOnly,
     ) throws {
-        let data = try JSONEncoder().encode(value)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
+        let data = try encodeJSON(value)
+        let query = baseQuery(account: account, service: service)
         let update: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: accessibleAttribute(accessControl),
@@ -346,13 +342,9 @@ public nonisolated final class KeychainStore: @unchecked Sendable {
         service: String,
         as _: Value.Type,
     ) throws -> Value {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+        var query = baseQuery(account: account, service: service)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess else {
@@ -361,22 +353,38 @@ public nonisolated final class KeychainStore: @unchecked Sendable {
         guard let data = item as? Data else {
             throw KeychainError.decode("missing data")
         }
-        do {
-            return try JSONDecoder().decode(Value.self, from: data)
-        } catch {
-            throw KeychainError.decode(String(describing: error))
-        }
+        return try decodeJSON(data, as: Value.self)
     }
 
     public func delete(account: String, service: String) throws {
-        let query: [String: Any] = [
+        let query = baseQuery(account: account, service: service)
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError.unhandled(status)
+        }
+    }
+
+    private func baseQuery(account: String, service: String) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw KeychainError.unhandled(status)
+    }
+
+    private func encodeJSON<Value: Encodable>(_ value: Value) throws -> Data {
+        do {
+            return try JSONEncoder().encode(value)
+        } catch {
+            throw KeychainError.encode(String(describing: error))
+        }
+    }
+
+    private func decodeJSON<Value: Decodable>(_ data: Data, as _: Value.Type) throws -> Value {
+        do {
+            return try JSONDecoder().decode(Value.self, from: data)
+        } catch {
+            throw KeychainError.decode(String(describing: error))
         }
     }
 

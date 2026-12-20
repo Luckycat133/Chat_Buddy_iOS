@@ -333,11 +333,3 @@ public nonisolated struct AnyCodableJSON: Codable, Sendable, Equatable {
             .encode(to: encoder)
     }
 }
-
-extension JSONDecoder {
-    nonisolated fileprivate static let iso8601WithFractional: JSONDecoder = {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601WithFractional
-        return d
-    }()
-}

@@ -12,7 +12,7 @@
 
 > 🤖 **LLM & AI Agent Reference**: Standardized specifications are available in [`llms.txt`](llms.txt) and [`llms-full.txt`](llms-full.txt) following [llmstxt.org](https://llmstxt.org) guidelines.
 
-Maintenance 0.11.9 preserves nested realtime JSON, reconnects safely after heartbeat failure, tightens realtime replay suppression, and bounds event-history eviction to constant time.
+Maintenance 0.11.9 preserves nested realtime JSON, reconnects safely after heartbeat failure, tightens realtime replay suppression, and bounds event-history eviction to constant time. Round 4 hardens test URL protocol isolation per session ID and expands behavioral coverage for `LegacyImporter`, `HTTPClient` `EmptyResponse`, and `KeychainService`.
 
 ## ✨ Key Features
 

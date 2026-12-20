@@ -13,11 +13,13 @@ final class Round3BehavioralTests: XCTestCase {
     }
 
     func testHTTPClientDecodesEmptyResponseOn204AndEmptyBody() async throws {
+        let sessionId = UUID().uuidString
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubURLProtocol.self]
+        config.httpAdditionalHeaders = [StubURLProtocol.sessionHeader: sessionId]
         let session = URLSession(configuration: config)
 
-        StubURLProtocol.handler = { request in
+        StubURLProtocol.registerHandler(for: sessionId) { request in
             let url = try XCTUnwrap(request.url)
             let response = HTTPURLResponse(
                 url: url,
@@ -27,7 +29,33 @@ final class Round3BehavioralTests: XCTestCase {
             )!
             return (Data(), response)
         }
-        defer { StubURLProtocol.handler = nil }
+        defer { StubURLProtocol.unregisterHandler(for: sessionId) }
+
+        let environment = AppEnvironment.resolve()
+        let auth = AuthSession(environment: environment)
+        let client = HTTPClient(environment: environment, session: auth, urlSession: session)
+        let decoded: EmptyResponse = try await client.get(Endpoints.actors, as: EmptyResponse.self)
+        XCTAssertEqual(decoded, EmptyResponse())
+    }
+
+    func testHTTPClientDecodesEmptyResponseOn200WithEmptyBody() async throws {
+        let sessionId = UUID().uuidString
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubURLProtocol.self]
+        config.httpAdditionalHeaders = [StubURLProtocol.sessionHeader: sessionId]
+        let session = URLSession(configuration: config)
+
+        StubURLProtocol.registerHandler(for: sessionId) { request in
+            let url = try XCTUnwrap(request.url)
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["x-request-id": "req-empty-200"]
+            )!
+            return (Data(), response)
+        }
+        defer { StubURLProtocol.unregisterHandler(for: sessionId) }
 
         let environment = AppEnvironment.resolve()
         let auth = AuthSession(environment: environment)
@@ -46,11 +74,13 @@ final class Round3BehavioralTests: XCTestCase {
     }
 
     func testToolExecutorServiceRejectsOversizedResponse() async throws {
+        let sessionId = UUID().uuidString
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubURLProtocol.self]
+        config.httpAdditionalHeaders = [StubURLProtocol.sessionHeader: sessionId]
         let session = URLSession(configuration: config)
 
-        StubURLProtocol.handler = { request in
+        StubURLProtocol.registerHandler(for: sessionId) { request in
             let url = try XCTUnwrap(request.url)
             let response = HTTPURLResponse(
                 url: url,
@@ -60,7 +90,7 @@ final class Round3BehavioralTests: XCTestCase {
             )!
             return (Data(repeating: 0x7B, count: 16), response)
         }
-        defer { StubURLProtocol.handler = nil }
+        defer { StubURLProtocol.unregisterHandler(for: sessionId) }
 
         let tool = WebSearchTool(session: session)
         let result = try await tool.execute(arguments: "swift concurrency")
@@ -137,13 +167,42 @@ final class Round3BehavioralTests: XCTestCase {
 }
 
 private final class StubURLProtocol: URLProtocol {
-    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (Data, URLResponse))?
+    static let sessionHeader = "X-Stub-Session-ID"
+
+    private final class Registry: @unchecked Sendable {
+        let lock = NSLock()
+        var handlers: [String: (URLRequest) throws -> (Data, URLResponse)] = [:]
+    }
+
+    private static let registry = Registry()
+
+    static func registerHandler(
+        for sessionId: String,
+        handler: @escaping (URLRequest) throws -> (Data, URLResponse)
+    ) {
+        registry.lock.lock()
+        defer { registry.lock.unlock() }
+        registry.handlers[sessionId] = handler
+    }
+
+    static func unregisterHandler(for sessionId: String) {
+        registry.lock.lock()
+        defer { registry.lock.unlock() }
+        registry.handlers.removeValue(forKey: sessionId)
+    }
+
+    private static func lookupHandler(for request: URLRequest) -> ((URLRequest) throws -> (Data, URLResponse))? {
+        guard let sessionId = request.value(forHTTPHeaderField: sessionHeader) else { return nil }
+        registry.lock.lock()
+        defer { registry.lock.unlock() }
+        return registry.handlers[sessionId]
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let handler = Self.handler else {
+        guard let handler = Self.lookupHandler(for: request) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }

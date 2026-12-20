@@ -59,14 +59,29 @@ struct WebSearchTool: AITool {
         var request = URLRequest(url: url, timeoutInterval: Self.requestTimeout)
         request.httpMethod = "GET"
 
-        let (data, response) = try await session.data(for: request)
+        let (asyncBytes, response) = try await session.bytes(for: request)
         guard let httpResponse = response as? HTTPURLResponse,
               httpResponse.statusCode == 200 else {
             return "Search service temporarily unavailable."
         }
 
-        if httpResponse.expectedContentLength > Self.maxResponseBytes || data.count > Self.maxResponseBytes {
+        if httpResponse.expectedContentLength > Self.maxResponseBytes {
             return "Search response exceeded size limit."
+        }
+
+        let initialCapacity = httpResponse.expectedContentLength > 0
+            ? min(Int(httpResponse.expectedContentLength), Self.maxResponseBytes)
+            : 65_536
+        var data = Data()
+        data.reserveCapacity(initialCapacity)
+
+        var iterator = asyncBytes.makeAsyncIterator()
+        while let byte = try await iterator.next() {
+            try Task.checkCancellation()
+            if data.count + 1 > Self.maxResponseBytes {
+                return "Search response exceeded size limit."
+            }
+            data.append(byte)
         }
 
         let decoded = try Self.responseDecoder.decode(DDGResponse.self, from: data)

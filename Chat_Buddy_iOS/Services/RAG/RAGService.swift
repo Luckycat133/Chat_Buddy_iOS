@@ -148,12 +148,14 @@ enum RAGService {
 
     // MARK: - Keyword Extraction
 
+    private static let keywordPattern = "[a-z0-9一-鿿]+"
+    private nonisolated(unsafe) static let keywordRegex: NSRegularExpression? =
+        try? NSRegularExpression(pattern: keywordPattern)
+
     /// TF-based keyword extraction: tokenize, remove stop words, return top-N by frequency.
     static func extractKeywords(_ text: String, topN: Int = 20) -> [String] {
         let lower = text.lowercased()
-        // Match words (including Chinese characters)
-        let pattern = "[a-z0-9\\u4e00-\\u9fff]+"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let regex = keywordRegex else { return [] }
         let matches = regex.matches(in: lower, range: NSRange(lower.startIndex..., in: lower))
         let tokens = matches.compactMap { Range($0.range, in: lower).map { String(lower[$0]) } }
             .filter { $0.count > 2 && !stopWordsEn.contains($0) && !stopWordsZh.contains($0) }
