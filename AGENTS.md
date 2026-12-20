@@ -9,6 +9,6 @@
 - **Liquid Glass & API 细节**：`.glassEffect(.regular.interactive())` 必须带括号作方法调用；颜色转换用 `UIColor`（iOS 无 `NSColor`）；数组 `remove(atOffsets:)` 需 `import SwiftUI`；`DateFormatter`/`NumberFormatter` 须用 `private static let` 缓存，勿放在计算属性里反复创建。
 - **OLED 深色模式漏判**：仅判断 `themeManager.mode == .dark` 会漏掉“跟随系统深色”，必须结合 `@Environment(\.colorScheme)` 联合判定。
 - **存储 Key 命名例外**：多数 `UserDefaults` Key 带 `chat-buddy:` 前缀，但 `chatSessions` 和 `personas.custom` **无前缀**——修改读写逻辑时切勿擅自加前缀，否则存量会话与自定义角色会全部“消失”。
-- **非隔离析构与测试**：`CloudAppState`、`ToolExecutorService`、`LegacyImporter` 等类型在 `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` 下保留 `nonisolated deinit` 以避免异步释放双释放；新增行为测试放在 `Chat_Buddy_iOSTests/`（Xcode 自动同步，无需改 `project.pbxproj`），并发网络桩使用 `X-Stub-Session-ID` 隔离而非全局可变状态。
+- **非隔离析构与测试**：`CloudAppState`、`ToolExecutorService`、`LegacyImporter` 等类型在 `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` 下保留 `nonisolated deinit` 以避免异步释放双释放；新增行为测试放在 `Chat_Buddy_iOSTests/`（Swift Testing / XCTest，Xcode 自动同步，无需改 `project.pbxproj`），并发网络桩使用 `X-Stub-Session-ID` 隔离而非全局可变状态；大型视图/入口/SSE 客户端按 `+Extension.swift` 拆分。
 
 [目录、环境注入、存储 Key、Web 映射及历史](docs/agent-reference.md)

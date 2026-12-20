@@ -88,8 +88,10 @@ public actor AuthSession {
     public func currentAccountId() async -> String? { cachedAccountId }
 
     public func currentSession() async -> SessionSnapshot? {
+        guard reloadAllowed else { return nil }
         if cachedAccessToken == nil { load() }
-        guard let access = cachedAccessToken, let refresh = cachedRefreshToken,
+        guard reloadAllowed,
+              let access = cachedAccessToken, let refresh = cachedRefreshToken,
               let accountId = cachedAccountId, let actorId = cachedActorId,
               let expiry = cachedAccessExpiresAt
         else { return nil }
@@ -195,7 +197,11 @@ public actor AuthSession {
 
     public func clearAppleSubject() async {
         cachedAppleSubject = nil
-        try? keychain.delete(account: appleSubjectAccount, service: service)
+        do {
+            try keychain.delete(account: appleSubjectAccount, service: service)
+        } catch {
+            logger.error("apple subject delete failed: \(String(describing: error), privacy: .public)")
+        }
     }
 
     // MARK: Persistence

@@ -1,0 +1,130 @@
+import Foundation
+import SwiftData
+import os
+
+// MARK: - Session Lifecycle & Transitions
+
+extension CloudAppState {
+    func establishSession(accountId: String, tokens: AuthTokens?, appleSubject: String?) async throws {
+        guard !changingSession, accountDeletion != .submitting, !accountId.isEmpty else {
+            throw CancellationError()
+        }
+        let nextContainer = try makeAccountContainer(accountId)
+        changingSession = true
+        let next = CloudAccountScope(
+            accountId: accountId,
+            container: nextContainer,
+            environment: environment,
+            auth: auth,
+            urlSession: urlSession,
+        )
+        let previous = scope
+        previous.lifetime.end()
+        stage = .loading
+        clearAccountPresentation()
+        errorMessage = nil
+        accountDeletion = .idle
+        if enablePush, previous.accountId != nil { await push.unregister() }
+        await previous.stop()
+        if let tokens {
+            await auth.update(tokens: tokens)
+            if let appleSubject {
+                await auth.storeAppleSubject(appleSubject)
+            } else {
+                await auth.clearAppleSubject()
+            }
+        }
+        scope = next
+        await next.activateHandlers(
+            onEvent: { [weak self] event, lifetime in
+                await self?.handleRealtimeEvent(event, lifetime: lifetime)
+            },
+            onGap: { [weak self] lifetime in
+                await self?.handleRealtimeGap(lifetime: lifetime)
+            },
+            onRevoked: { [weak self] lifetime in
+                await self?.onSessionRevoked(lifetime: lifetime)
+            },
+        )
+        changingSession = false
+        await runInitialSync()
+    }
+
+    func clearAccountPresentation() {
+        syncTask?.cancel()
+        syncTask = nil
+        sessionGeneration = UUID()
+        lastRealtimeEvent = nil
+        pendingDeepLink = nil
+        pendingPushRoute = nil
+        router.pending = nil
+        revocationPending = false
+        pushBootstrapped = false
+        selectedTab = .chats
+    }
+
+    @discardableResult
+    public func deleteAccount() async -> Bool {
+        guard scope.accountId != nil, accountDeletion != .submitting, !changingSession else {
+            return false
+        }
+        accountDeletion = .submitting
+        let current = scope
+        guard await current.requestAccountDeletion() else {
+            accountDeletion = .requestFailed
+            logger.notice("account deletion was not acknowledged")
+            if revocationPending { await endSession(eraseCache: false) }
+            return false
+        }
+        accountDeletion = await endSession(eraseCache: true) ? .pendingServerDeletion : .localCleanupFailed
+        return true
+    }
+
+    public func signOut() async {
+        guard !changingSession, accountDeletion != .submitting else { return }
+        await endSession(eraseCache: false)
+    }
+
+    func onSessionRevoked(lifetime: CloudAccountLifetime) async {
+        guard isCurrentLifetime(lifetime), !changingSession else { return }
+        if accountDeletion == .submitting {
+            revocationPending = true
+            return
+        }
+        await endSession(eraseCache: false)
+    }
+
+    @discardableResult
+    func endSession(eraseCache: Bool) async -> Bool {
+        changingSession = true
+        defer { changingSession = false }
+        syncTask?.cancel()
+        syncTask = nil
+        let previous = scope
+        previous.lifetime.end()
+        stage = .loading
+        clearAccountPresentation()
+        await previous.realtime.disconnect()
+        await previous.stop()
+        if enablePush { await push.unregister() }
+        var cleared = await auth.clear()
+        scope = CloudAccountScope(
+            accountId: nil,
+            container: unauthenticatedContainer,
+            environment: environment,
+            auth: auth,
+            urlSession: urlSession,
+        )
+        if eraseCache {
+            do {
+                try previous.container.erase()
+            } catch {
+                cleared = false
+                logger.error("account cache erase failed")
+            }
+        }
+        stage = .unauthenticated
+        if !cleared { errorMessage = "cloud_account_cleanup_failed" }
+        return cleared
+    }
+}

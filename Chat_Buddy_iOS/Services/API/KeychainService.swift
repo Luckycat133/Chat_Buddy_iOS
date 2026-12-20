@@ -48,7 +48,7 @@ enum KeychainService {
     private static let service = "com.chatbuddy.ios"
     private static let logger = Logger.app(category: "KeychainService")
 
-    static func set(_ key: String, value: String, requireBiometric: Bool = false) throws {
+    static func set(_ key: String, value: String, requireBiometric: Bool = false, context: LAContext? = nil) throws {
         guard let data = value.data(using: .utf8) else {
             logger.error("Failed to encode value for key: \(key)")
             throw KeychainError.encodingFailed
@@ -60,20 +60,22 @@ enum KeychainService {
             kSecAttrService: service
         ]
 
+        let accessible = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         var attributesToUpdate: [CFString: Any] = [
             kSecValueData: data,
-            kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            kSecAttrAccessible: accessible
         ]
 
         var addQuery = query
         addQuery[kSecValueData] = data
-        addQuery[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        addQuery[kSecAttrAccessible] = accessible
 
+        var biometricAccessControl: SecAccessControl?
         if requireBiometric {
             var error: Unmanaged<CFError>?
             guard let accessControl = SecAccessControlCreateWithFlags(
                 kCFAllocatorDefault,
-                kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                accessible,
                 .biometryCurrentSet,
                 &error
             ) else {
@@ -81,10 +83,15 @@ enum KeychainService {
                 throw KeychainError.accessControlCreationFailed
             }
 
+            biometricAccessControl = accessControl
             attributesToUpdate[kSecAttrAccessControl] = accessControl
             addQuery[kSecAttrAccessControl] = accessControl
         } else {
             attributesToUpdate[kSecAttrAccessControl] = kCFNull
+        }
+
+        if let authContext = context {
+            addQuery[kSecUseAuthenticationContext] = authContext
         }
 
         let updateStatus = SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
@@ -102,7 +109,7 @@ enum KeychainService {
         case errSecParam, errSecInvalidItemRef:
             // Access-control transitions (e.g., non-biometric <-> biometric) can reject
             // in-place SecItemUpdate; preserve existing data as rollback before replacing.
-            let existingData = try? copyExistingData(for: key)
+            let existingData = try? copyExistingData(for: key, context: context)
             let deleteStatus = SecItemDelete(query as CFDictionary)
             guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
                 logger.error("Failed to replace item during access-control update for key \(key): \(deleteStatus)")
@@ -113,7 +120,17 @@ enum KeychainService {
                 if let existingData {
                     var rollbackQuery = query
                     rollbackQuery[kSecValueData] = existingData
-                    _ = SecItemAdd(rollbackQuery as CFDictionary, nil)
+                    rollbackQuery[kSecAttrAccessible] = accessible
+                    if let biometricAccessControl, requireBiometric {
+                        rollbackQuery[kSecAttrAccessControl] = biometricAccessControl
+                    }
+                    if let authContext = context {
+                        rollbackQuery[kSecUseAuthenticationContext] = authContext
+                    }
+                    let rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
+                    if rollbackStatus != errSecSuccess && rollbackStatus != errSecDuplicateItem {
+                        logger.error("Failed to rollback item for key \(key): \(rollbackStatus)")
+                    }
                 }
                 logger.error("Failed to add updated item for key \(key): \(addStatus)")
                 throw KeychainError.itemAddFailed(addStatus)
@@ -125,14 +142,17 @@ enum KeychainService {
         }
     }
 
-    private static func copyExistingData(for key: String) throws -> Data? {
-        let query: [CFString: Any] = [
+    private static func copyExistingData(for key: String, context: LAContext? = nil) throws -> Data? {
+        var query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrAccount: key,
             kSecAttrService: service,
             kSecReturnData: true,
             kSecMatchLimit: kSecMatchLimitOne
         ]
+        if let authContext = context {
+            query[kSecUseAuthenticationContext] = authContext
+        }
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound {

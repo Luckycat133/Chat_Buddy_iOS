@@ -520,4 +520,34 @@ final class RefactorCohesionTests: XCTestCase {
         XCTAssertEqual(suite.data(forKey: "chat-buddy:apiProfiles"), Data("secret-profiles".utf8))
         XCTAssertEqual(suite.string(forKey: "chatStore.apiKey"), "secret-key")
     }
+
+    func testExtractedExtensionFilesMaintainCohesionInvariants() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let expectedExtensions = [
+            "Chat_Buddy_iOS/Extensions/UserDefaults+Keys.swift",
+            "Chat_Buddy_iOS/Extensions/Date+Helpers.swift",
+            "Chat_Buddy_iOS/Extensions/View+ChatNavigation.swift",
+            "Chat_Buddy_iOS/Extensions/View+GlassEffect.swift",
+            "Chat_Buddy_iOS/Extensions/Color+Extensions.swift",
+            "Chat_Buddy_iOS/Localization/String+Interpolation.swift",
+            "Chat_Buddy_iOS/Models/Local/SwiftDataModels+Mapping.swift",
+            "Chat_Buddy_iOS/Features/Contacts/ContactsView+Sections.swift",
+            "Chat_Buddy_iOS/Features/Chats/ChatView+Sections.swift",
+        ]
+
+        for relativePath in expectedExtensions {
+            let fileURL = repoRoot.appendingPathComponent(relativePath)
+            XCTAssertTrue(
+                FileManager.default.fileExists(atPath: fileURL.path),
+                "Missing extracted extension file: \(relativePath)",
+            )
+            let contents = try String(contentsOf: fileURL, encoding: .utf8)
+            XCTAssertFalse(
+                contents.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                "Extracted extension file is empty: \(relativePath)",
+            )
+        }
+    }
 }

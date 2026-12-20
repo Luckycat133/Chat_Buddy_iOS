@@ -16,7 +16,6 @@ struct WebSearchTool: AITool {
     let name = "web_search"
     let description = "Search the web for up-to-date information. Use when asked about current events, facts, or anything requiring fresh data. Arguments: plain search query string."
 
-    private static let responseDecoder = JSONDecoder()
     private static let allowedHost = "api.duckduckgo.com"
     private static let maxResponseBytes = 1_048_576 // 1 MB cap
     private static let requestTimeout: TimeInterval = 15
@@ -81,24 +80,26 @@ struct WebSearchTool: AITool {
         var iterator = asyncBytes.makeAsyncIterator()
         while let byte = try await iterator.next() {
             try Task.checkCancellation()
+            let projectedBytes = data.count + chunk.count + 1
+            guard projectedBytes <= Self.maxResponseBytes else {
+                return "Search response exceeded size limit."
+            }
             chunk.append(byte)
             if chunk.count == chunkSize {
-                if data.count + chunk.count > Self.maxResponseBytes {
-                    return "Search response exceeded size limit."
-                }
                 data.append(chunk)
                 chunk.removeAll(keepingCapacity: true)
             }
         }
         if !chunk.isEmpty {
             try Task.checkCancellation()
-            if data.count + chunk.count > Self.maxResponseBytes {
+            guard data.count + chunk.count <= Self.maxResponseBytes else {
                 return "Search response exceeded size limit."
             }
             data.append(chunk)
         }
 
-        let decoded = try Self.responseDecoder.decode(DDGResponse.self, from: data)
+        let decoder = JSONDecoder()
+        let decoded = try decoder.decode(DDGResponse.self, from: data)
         return decoded.summary
     }
 
