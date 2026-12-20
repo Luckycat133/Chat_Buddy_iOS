@@ -57,7 +57,11 @@ public actor AuthSession {
         return cachedAccessToken
     }
 
-    func currentAccessToken(forAccountId accountId: String?) async -> String? {
+    public func currentAccessToken(forAccountId accountId: String?) async -> String? {
+        if let cached = cachedAccessToken, let expires = cachedAccessExpiresAt, expires > Date() {
+            guard accountId == nil || cachedAccountId == accountId else { return nil }
+            return cached
+        }
         if cachedAccessToken == nil { load() }
         guard accountId == nil || cachedAccountId == accountId else { return nil }
         return cachedAccessToken
@@ -153,6 +157,7 @@ public actor AuthSession {
     // existing StoredSession payload keeps decoding across app updates).
 
     public func storeAppleSubject(_ subject: String) async {
+        guard reloadAllowed else { return }
         do {
             try keychain.write(
                 account: appleSubjectAccount,

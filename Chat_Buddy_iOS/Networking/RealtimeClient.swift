@@ -252,7 +252,7 @@ public actor RealtimeClient {
         await connect()
     }
 
-    private func handle(data: Data) async {
+    func handle(data: Data) async {
         guard let envelope = try? JSONDecoder.iso8601WithFractional.decode(RealtimeEnvelope.self, from: data) else {
             logger.error("realtime decode failed")
             await syncTrigger()
@@ -314,15 +314,17 @@ public nonisolated struct AnyCodableJSON: Codable, Sendable, Equatable {
     }
 
     public func encode(to encoder: Encoder) throws {
-        try JSONDecoder().decode(AnyJSON.self, from: Data(raw.utf8))
+        try Self.encoderDecoder.decode(AnyJSON.self, from: Data(raw.utf8))
             .encode(to: encoder)
     }
+
+    private static let encoderDecoder = JSONDecoder()
 }
 
 extension JSONDecoder {
-    nonisolated fileprivate static var iso8601WithFractional: JSONDecoder {
+    nonisolated fileprivate static let iso8601WithFractional: JSONDecoder = {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601WithFractional
         return d
-    }
+    }()
 }

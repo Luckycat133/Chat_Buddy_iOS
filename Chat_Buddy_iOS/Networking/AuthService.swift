@@ -119,6 +119,8 @@ public actor AuthService {
     public func performSessionRevocation(_ reason: RevocationReason) async {
         guard !revoked, lifetime?.isActive != false else { return }
         revoked = true
+        inFlight?.cancel()
+        inFlight = nil
         logger.notice("session revoked: \(String(describing: reason), privacy: .public)")
         if let onRevoked {
             await onRevoked(reason)
