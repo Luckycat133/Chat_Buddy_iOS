@@ -154,7 +154,21 @@ import os.log
     }
 
     func imageURL(for filename: String) -> URL {
-        Self.momentsDirectory().appendingPathComponent(filename)
+        Self.safeImageURL(for: filename) ?? Self.momentsDirectory().appendingPathComponent(URL(fileURLWithPath: filename).lastPathComponent)
+    }
+
+    private static func safeImageURL(for filename: String) -> URL? {
+        let baseDir = momentsDirectory().resolvingSymlinksInPath().standardizedFileURL
+        let candidate = baseDir.appendingPathComponent(URL(fileURLWithPath: filename).lastPathComponent).standardizedFileURL
+        let basePath = baseDir.path.hasSuffix("/") ? baseDir.path : baseDir.path + "/"
+        guard candidate.path.hasPrefix(basePath), candidate.path != baseDir.path else {
+            return nil
+        }
+        if let values = try? candidate.resourceValues(forKeys: [.isSymbolicLinkKey]),
+           values.isSymbolicLink == true {
+            return nil
+        }
+        return candidate
     }
 
     /// Compresses `data` to max 600px JPEG and saves to disk. Returns the filename.
@@ -187,7 +201,7 @@ import os.log
     }
 
     static func deleteImage(_ filename: String) {
-        let url = momentsDirectory().appendingPathComponent(filename)
+        guard let url = safeImageURL(for: filename) else { return }
         try? FileManager.default.removeItem(at: url)
     }
 

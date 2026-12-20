@@ -11,43 +11,55 @@ extension CloudAppState {
         }
         let nextContainer = try makeAccountContainer(accountId)
         changingSession = true
-        let next = CloudAccountScope(
-            accountId: accountId,
-            container: nextContainer,
-            environment: environment,
-            auth: auth,
-            urlSession: urlSession,
-        )
-        let previous = scope
-        previous.lifetime.end()
-        stage = .loading
-        clearAccountPresentation()
-        errorMessage = nil
-        accountDeletion = .idle
-        if enablePush, previous.accountId != nil { await push.unregister() }
-        await previous.stop()
-        if let tokens {
-            await auth.update(tokens: tokens)
-            if let appleSubject {
-                await auth.storeAppleSubject(appleSubject)
-            } else {
-                await auth.clearAppleSubject()
+        defer {
+            if changingSession {
+                changingSession = false
             }
         }
-        scope = next
-        await next.activateHandlers(
-            onEvent: { [weak self] event, lifetime in
-                await self?.handleRealtimeEvent(event, lifetime: lifetime)
-            },
-            onGap: { [weak self] lifetime in
-                await self?.handleRealtimeGap(lifetime: lifetime)
-            },
-            onRevoked: { [weak self] lifetime in
-                await self?.onSessionRevoked(lifetime: lifetime)
-            },
-        )
-        changingSession = false
-        await runInitialSync()
+        do {
+            let next = CloudAccountScope(
+                accountId: accountId,
+                container: nextContainer,
+                environment: environment,
+                auth: auth,
+                urlSession: urlSession,
+            )
+            let previous = scope
+            previous.lifetime.end()
+            stage = .loading
+            clearAccountPresentation()
+            errorMessage = nil
+            accountDeletion = .idle
+            if enablePush, previous.accountId != nil { await push.unregister() }
+            await previous.stop()
+            if let tokens {
+                await auth.update(tokens: tokens)
+                if let appleSubject {
+                    await auth.storeAppleSubject(appleSubject)
+                } else {
+                    await auth.clearAppleSubject()
+                }
+            }
+            scope = next
+            await next.activateHandlers(
+                onEvent: { [weak self] event, lifetime in
+                    await self?.handleRealtimeEvent(event, lifetime: lifetime)
+                },
+                onGap: { [weak self] lifetime in
+                    await self?.handleRealtimeGap(lifetime: lifetime)
+                },
+                onRevoked: { [weak self] lifetime in
+                    await self?.onSessionRevoked(lifetime: lifetime)
+                },
+            )
+            changingSession = false
+            await runInitialSync()
+        } catch {
+            stage = .unauthenticated
+            errorMessage = error.localizedDescription
+            changingSession = false
+            throw error
+        }
     }
 
     func clearAccountPresentation() {

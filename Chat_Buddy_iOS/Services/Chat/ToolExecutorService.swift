@@ -21,20 +21,28 @@ struct WebSearchTool: AITool {
     private static let requestTimeout: TimeInterval = 15
 
     private let session: URLSession
+    private let ownsSession: Bool
 
     init(session: URLSession? = nil) {
         if let session {
             self.session = session
+            self.ownsSession = false
         } else {
             let config = URLSessionConfiguration.ephemeral
             config.timeoutIntervalForRequest = Self.requestTimeout
             config.timeoutIntervalForResource = Self.requestTimeout * 2
             config.waitsForConnectivity = false
             self.session = URLSession(configuration: config)
+            self.ownsSession = true
         }
     }
 
     func execute(arguments: String) async throws -> String {
+        defer {
+            if ownsSession {
+                session.invalidateAndCancel()
+            }
+        }
         let query = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return "No query provided." }
 

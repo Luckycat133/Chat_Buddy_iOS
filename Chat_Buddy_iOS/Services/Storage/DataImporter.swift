@@ -160,13 +160,19 @@ struct DataImporter {
 
         let tempDir = directory.appendingPathComponent("_import_tmp")
         try? fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: tempDir) }
 
         var count = 0
         var success = true
         for (filename, data) in images {
             let safeName = URL(fileURLWithPath: filename).lastPathComponent
-            guard !safeName.isEmpty else { continue }
+            guard !safeName.isEmpty, safeName != ".", safeName != ".." else { continue }
             let target = tempDir.appendingPathComponent(safeName)
+            if let values = try? target.resourceValues(forKeys: [.isSymbolicLinkKey]),
+               values.isSymbolicLink == true {
+                success = false
+                continue
+            }
             do {
                 try data.write(to: target, options: .atomic)
                 count += 1
@@ -175,7 +181,7 @@ struct DataImporter {
             }
         }
 
-        if success || count > 0 {
+        if success, count > 0 || images.isEmpty {
             let existing = try fileManager.contentsOfDirectory(
                 at: directory,
                 includingPropertiesForKeys: nil,
@@ -185,14 +191,20 @@ struct DataImporter {
                 try? fileManager.removeItem(at: file)
             }
 
-            let imported = try fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil)
+            let imported = try fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: [.isSymbolicLinkKey])
             for file in imported {
+                let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey])
+                if values?.isSymbolicLink == true { continue }
                 let dest = directory.appendingPathComponent(file.lastPathComponent)
-                try? fileManager.moveItem(at: file, to: dest)
+                do {
+                    if fileManager.fileExists(atPath: dest.path) {
+                        try fileManager.removeItem(at: dest)
+                    }
+                    try fileManager.moveItem(at: file, to: dest)
+                } catch {
+                    success = false
+                }
             }
-            try? fileManager.removeItem(at: tempDir)
-        } else {
-            try? fileManager.removeItem(at: tempDir)
         }
 
         return count
