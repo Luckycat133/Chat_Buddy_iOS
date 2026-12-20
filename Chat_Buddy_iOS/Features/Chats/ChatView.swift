@@ -88,6 +88,15 @@ struct ChatView: View {
         return backgroundStore.resolvedAnimation(for: sessionId)
     }
 
+    private func scheduleUIFeedback(delay: TimeInterval, action: @escaping @MainActor () -> Void) {
+        Task { @MainActor in
+            let nanoseconds = UInt64(max(0, delay) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled else { return }
+            action()
+        }
+    }
+
     var body: some View {
         ZStack {
             // Animated wallpaper layer (gradient + optional particles)
@@ -276,7 +285,7 @@ struct ChatView: View {
         .sheet(isPresented: $showBookmarks) {
             BookmarksSheet(sessionId: sessionId) { bookmark in
                 showBookmarks = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                scheduleUIFeedback(delay: 0.3) {
                     scrollToMessageId = bookmark.messageId
                 }
             }

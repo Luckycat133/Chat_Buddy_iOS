@@ -290,7 +290,9 @@ struct PersonaPickerSheet: View {
                             let dest = ChatDestination(sessionId: session.id, persona: persona)
                             isPresented = false
                             // Brief delay lets sheet dismiss before navigation
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(350))
+                                guard !Task.isCancelled else { return }
                                 navigationPath.append(dest)
                             }
                         }

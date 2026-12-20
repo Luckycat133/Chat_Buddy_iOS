@@ -17,25 +17,56 @@ struct WebSearchTool: AITool {
     let description = "Search the web for up-to-date information. Use when asked about current events, facts, or anything requiring fresh data. Arguments: plain search query string."
 
     private static let responseDecoder = JSONDecoder()
+    private static let allowedHost = "api.duckduckgo.com"
+    private static let maxResponseBytes = 1_048_576 // 1 MB cap
+    private static let requestTimeout: TimeInterval = 15
+
+    private let session: URLSession
+
+    init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = Self.requestTimeout
+            config.timeoutIntervalForResource = Self.requestTimeout * 2
+            config.waitsForConnectivity = false
+            self.session = URLSession(configuration: config)
+        }
+    }
 
     func execute(arguments: String) async throws -> String {
         let query = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return "No query provided." }
 
         // DuckDuckGo Instant Answer API — free, no auth
-        var components = URLComponents(string: "https://api.duckduckgo.com/")!
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = Self.allowedHost
+        components.path = "/"
         components.queryItems = [
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "format", value: "json"),
             URLQueryItem(name: "no_html", value: "1"),
             URLQueryItem(name: "skip_disambig", value: "1"),
         ]
-        guard let url = components.url else { return "Invalid search query." }
+        guard let url = components.url,
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == Self.allowedHost else {
+            return "Invalid search query."
+        }
 
-        let (data, response) = try await URLSession.shared.data(from: url)
+        var request = URLRequest(url: url, timeoutInterval: Self.requestTimeout)
+        request.httpMethod = "GET"
+
+        let (data, response) = try await session.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse,
               httpResponse.statusCode == 200 else {
             return "Search service temporarily unavailable."
+        }
+
+        if httpResponse.expectedContentLength > Self.maxResponseBytes || data.count > Self.maxResponseBytes {
+            return "Search response exceeded size limit."
         }
 
         let decoded = try Self.responseDecoder.decode(DDGResponse.self, from: data)

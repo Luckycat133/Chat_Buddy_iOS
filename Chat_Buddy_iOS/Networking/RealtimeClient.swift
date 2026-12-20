@@ -42,6 +42,7 @@ public actor RealtimeClient {
     private let environment: AppEnvironment
     private let accessToken: @Sendable () async -> String?
     private let makeSocket: @Sendable (URLRequest) -> any RealtimeSocket
+    private let invalidateSocketSession: (@Sendable () -> Void)?
     private let sleep: @Sendable (TimeInterval) async throws -> Void
     private var generation: UInt64 = 0
     private var eventHandler: @Sendable (RealtimeEvent) async -> Void
@@ -69,10 +70,14 @@ public actor RealtimeClient {
         onEvent: @escaping @Sendable (RealtimeEvent) async -> Void,
         onGap: @escaping @Sendable () async -> Void,
     ) {
+        let configuration = URLSessionConfiguration.default
+        configuration.waitsForConnectivity = false
+        let socketSession = URLSession(configuration: configuration)
         self.init(
             environment: environment,
             accessToken: { await session.currentAccessToken() },
-            makeSocket: { URLSession.shared.webSocketTask(with: $0) },
+            makeSocket: { socketSession.webSocketTask(with: $0) },
+            invalidateSocketSession: { socketSession.invalidateAndCancel() },
             sleep: { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
             onEvent: onEvent,
             onGap: onGap,
@@ -83,6 +88,7 @@ public actor RealtimeClient {
         environment: AppEnvironment,
         accessToken: @escaping @Sendable () async -> String?,
         makeSocket: @escaping @Sendable (URLRequest) -> any RealtimeSocket,
+        invalidateSocketSession: (@Sendable () -> Void)? = nil,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void,
         onEvent: @escaping @Sendable (RealtimeEvent) async -> Void,
         onGap: @escaping @Sendable () async -> Void,
@@ -90,6 +96,7 @@ public actor RealtimeClient {
         self.environment = environment
         self.accessToken = accessToken
         self.makeSocket = makeSocket
+        self.invalidateSocketSession = invalidateSocketSession
         self.sleep = sleep
         self.eventHandler = onEvent
         self.syncTrigger = onGap
@@ -152,12 +159,12 @@ public actor RealtimeClient {
         await connect()
     }
 
-    /// Hard disconnect and clear state.
+    /// Hard disconnect, clear state, and tear down any owned socket session.
     public func disconnect() async {
-        closeConnection()
+        closeConnection(invalidateSession: true)
     }
 
-    private func closeConnection() {
+    private func closeConnection(invalidateSession: Bool = false) {
         generation &+= 1
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
@@ -167,6 +174,9 @@ public actor RealtimeClient {
         reconnectTask = nil
         heartbeat?.cancel()
         heartbeat = nil
+        if invalidateSession {
+            invalidateSocketSession?()
+        }
         stateValue = .idle
     }
 
@@ -306,6 +316,10 @@ nonisolated private enum RealtimeEnvelope: Decodable {
 /// JSON value wrapper used by realtime payloads. The server publishes
 /// opaque JSON; the iOS client does not attempt to decode the contents
 /// unless a dedicated repository handles that channel.
+///
+/// Concurrency invariant: `AnyCodableJSON` is immutable (`let raw: String`) and
+/// `nonisolated Sendable`. Encoding instantiates a fresh `JSONDecoder` per call
+/// rather than sharing a static `JSONDecoder` across actor/task boundaries.
 public nonisolated struct AnyCodableJSON: Codable, Sendable, Equatable {
     public let raw: String
 
@@ -314,11 +328,10 @@ public nonisolated struct AnyCodableJSON: Codable, Sendable, Equatable {
     }
 
     public func encode(to encoder: Encoder) throws {
-        try Self.encoderDecoder.decode(AnyJSON.self, from: Data(raw.utf8))
+        let decoder = JSONDecoder()
+        try decoder.decode(AnyJSON.self, from: Data(raw.utf8))
             .encode(to: encoder)
     }
-
-    private static let encoderDecoder = JSONDecoder()
 }
 
 extension JSONDecoder {

@@ -170,8 +170,8 @@ public actor HTTPClient {
             data: data,
             requestId: headerValue(response: response, name: "x-request-id"),
         )
-        if T.self == EmptyResponse.self {
-            return EmptyResponse() as! T
+        if let empty = EmptyResponse() as? T {
+            return empty
         }
         do {
             return try decoder.decode(T.self, from: data)
