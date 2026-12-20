@@ -161,7 +161,7 @@ struct MomentCardView: View {
         return cache
     }()
 
-    private nonisolated static func loadDownsampledImage(at url: URL, maxPixelSize: CGFloat) -> UIImage? { {
+    private nonisolated static func loadDownsampledImage(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
         guard url.isFileURL else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceShouldCache: false,

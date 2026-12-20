@@ -186,7 +186,11 @@ enum KeychainService {
         let accessible: CFString?
         if let rawAccessible = attributes[kSecAttrAccessible] {
             let cfAccessible = rawAccessible as CFTypeRef
-            accessible = (CFGetTypeID(cfAccessible) == CFStringGetTypeID()) ? (cfAccessible as! CFString) : nil
+            if CFGetTypeID(cfAccessible) == CFStringGetTypeID() {
+                accessible = Unmanaged<CFString>.fromOpaque(Unmanaged.passUnretained(cfAccessible).toOpaque()).takeUnretainedValue()
+            } else {
+                accessible = nil
+            }
         } else {
             accessible = nil
         }
@@ -197,7 +201,8 @@ enum KeychainService {
         guard CFGetTypeID(cfValue) == SecAccessControlGetTypeID() else {
             return (nil, accessible)
         }
-        return ((cfValue as? SecAccessControl), accessible)
+        let accessControl = Unmanaged<SecAccessControl>.fromOpaque(Unmanaged.passUnretained(cfValue).toOpaque()).takeUnretainedValue()
+        return (accessControl, accessible)
     }
 
     private static func copyExistingData(for key: String, context: LAContext? = nil) throws -> Data? {
