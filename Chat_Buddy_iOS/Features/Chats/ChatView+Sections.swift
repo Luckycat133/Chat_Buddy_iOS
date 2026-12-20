@@ -134,16 +134,34 @@ extension ChatView {
         .padding(.vertical, DSSpacing.xxxl)
     }
 
+    private enum ExportFormatters {
+        static let exportDate: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .none
+            return formatter
+        }()
+
+        static let messageTime: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.dateStyle = .none
+            formatter.timeStyle = .short
+            return formatter
+        }()
+    }
+
     var exportText: String {
-        var lines = [String]()
-        lines.append("Chat with \(persona.localizedName(language: localization.uiLanguage))")
-        lines.append("Exported on \(DateFormatter.mediumDate.string(from: Date()))")
+        let personaName = persona.localizedName(language: localization.uiLanguage)
+        let exportDate = ExportFormatters.exportDate.string(from: Date())
+        let timeFormatter = ExportFormatters.messageTime
+        var lines: [String] = []
+        lines.reserveCapacity(allMessages.count + 3)
+        lines.append("Chat with \(personaName)")
+        lines.append("Exported on \(exportDate)")
         lines.append("")
         for msg in allMessages {
-            let sender = msg.role == .user
-                ? "You"
-                : persona.localizedName(language: localization.uiLanguage)
-            let time = DateFormatter.shortTime.string(from: msg.timestamp)
+            let sender = msg.role == .user ? "You" : personaName
+            let time = timeFormatter.string(from: msg.timestamp)
             lines.append("[\(time)] \(sender): \(msg.content)")
         }
         return lines.joined(separator: "\n")

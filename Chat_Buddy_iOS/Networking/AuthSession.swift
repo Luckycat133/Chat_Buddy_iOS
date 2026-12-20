@@ -50,21 +50,29 @@ public actor AuthSession {
     // MARK: Token accessors
 
     public func currentAccessToken() async -> String? {
-        if let cached = cachedAccessToken, let expires = cachedAccessExpiresAt, expires > Date() {
-            return cached
-        }
-        load()
-        return cachedAccessToken
+        resolveAccessToken(forAccountId: nil)
     }
 
     public func currentAccessToken(forAccountId accountId: String?) async -> String? {
+        resolveAccessToken(forAccountId: accountId)
+    }
+
+    private func resolveAccessToken(forAccountId accountId: String?) -> String? {
+        guard reloadAllowed else { return nil }
         if let cached = cachedAccessToken, let expires = cachedAccessExpiresAt, expires > Date() {
             guard accountId == nil || cachedAccountId == accountId else { return nil }
             return cached
         }
-        if cachedAccessToken == nil { load() }
+        load()
+        guard reloadAllowed,
+              let cached = cachedAccessToken,
+              let expires = cachedAccessExpiresAt,
+              expires > Date()
+        else {
+            return nil
+        }
         guard accountId == nil || cachedAccountId == accountId else { return nil }
-        return cachedAccessToken
+        return cached
     }
 
     public func currentRefreshToken() async -> String? {
