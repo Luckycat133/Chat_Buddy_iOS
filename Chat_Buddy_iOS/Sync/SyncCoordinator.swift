@@ -39,6 +39,9 @@ public actor SyncCoordinator {
     private let flushOutbox: @Sendable () async -> Void
     private let lifetime: CloudAccountLifetime?
     private let logger = CloudLogger.sync
+    private var activeSyncTask: Task<Void, Error>?
+    private var pendingFollowUpSync = false
+    private var syncGeneration: UInt64 = 0
 
     public init(
         http: HTTPClient,
@@ -64,22 +67,77 @@ public actor SyncCoordinator {
     }
 
     /// Run a cursor-based delta sync iteratively across `hasMore` pages without
-    /// unbounded async stack recursion. Fails closed if `maxPagesPerSyncPass` is exceeded.
+    /// unbounded async stack recursion. Coalesces overlapping calls into a
+    /// single-flight pass plus at most one follow-up pass. Fails closed if
+    /// `maxPagesPerSyncPass` is exceeded.
     public func runSync(accountId: String, maxPages: Int = SyncCoordinator.maxPagesPerSyncPass) async throws {
         guard maxPages > 0 else { throw URLError(.cannotParseResponse) }
-        for _ in 0..<maxPages {
+        try lifetime?.check()
+        if let existing = activeSyncTask, !existing.isCancelled {
+            pendingFollowUpSync = true
+            try await existing.value
+            return
+        }
+        syncGeneration &+= 1
+        let generation = syncGeneration
+        let task = Task<Void, Error> { [weak self] in
+            guard let self else { return }
+            try await self.runSyncLoop(accountId: accountId, maxPages: maxPages, generation: generation)
+        }
+        activeSyncTask = task
+        defer {
+            if syncGeneration == generation, activeSyncTask == task {
+                activeSyncTask = nil
+                pendingFollowUpSync = false
+            }
+        }
+        try await task.value
+    }
+
+    private func runSyncLoop(accountId: String, maxPages: Int, generation: UInt64) async throws {
+        var remainingFollowUps = 1
+        var isFirstPass = true
+        while isFirstPass || (remainingFollowUps > 0 && shouldRunFollowUp(generation: generation)) {
+            if !isFirstPass {
+                remainingFollowUps -= 1
+                clearPendingFollowUp()
+            }
+            isFirstPass = false
+            try await performSyncPass(accountId: accountId, maxPages: maxPages)
+        }
+    }
+
+    private func shouldRunFollowUp(generation: UInt64) -> Bool {
+        pendingFollowUpSync && !Task.isCancelled && syncGeneration == generation && !(lifetime?.isActive == false)
+    }
+
+    private func clearPendingFollowUp() {
+        pendingFollowUpSync = false
+    }
+
+    private func performSyncPass(accountId: String, maxPages: Int) async throws {
+        var pagesFetched = 0
+        var completedAllPages = false
+        while pagesFetched < maxPages {
             try lifetime?.check()
+            try Task.checkCancellation()
             let currentCursor = await cursor(for: accountId)
             let envelope = try await http.get(
                 Endpoints.sync(cursor: currentCursor),
                 as: ServerEnvelope.self,
             )
+            try lifetime?.check()
+            try Task.checkCancellation()
             try await apply(envelope: envelope, accountId: accountId)
+            pagesFetched += 1
             if !envelope.hasMore {
-                return
+                completedAllPages = true
+                break
             }
         }
-        throw URLError(.cannotParseResponse)
+        if !completedAllPages {
+            throw URLError(.cannotParseResponse)
+        }
     }
 
     private func cursor(for accountId: String) async -> String? {

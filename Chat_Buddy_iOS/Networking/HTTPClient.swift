@@ -27,6 +27,7 @@ public actor HTTPClient {
     private let accountId: String?
     private let ownsURLSession: Bool
     private let logger = CloudLogger.auth
+    private static let maxErrorBodyBytes = 64 * 1024
 
     /// Receives the access token the server rejected. A retry requires a
     /// successful refresh for the same authenticated account.
@@ -192,10 +193,9 @@ public actor HTTPClient {
         body: RequestBody?,
     ) async throws -> URLRequest {
         try lifetime?.check()
-        guard var components = URLComponents(
-            url: environment.apiBaseURL.appendingPathComponent(endpoint.path),
-            resolvingAgainstBaseURL: false,
-        ) else {
+        let baseURL = environment.apiBaseURL.appendingPathComponent(endpoint.path)
+        guard baseURL.scheme != nil, baseURL.host != nil,
+              var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw APIError(code: .internal_, message: "invalid URL", status: 500, requestId: nil, details: nil)
         }
         if !endpoint.query.isEmpty {
@@ -246,7 +246,8 @@ public actor HTTPClient {
     private func validate(response: URLResponse, data: Data, requestId: String?) throws {
         guard let http = response as? HTTPURLResponse else { return }
         if (200..<300).contains(http.statusCode) { return }
-        if let envelope = try? decoder.decode(APIErrorEnvelope.self, from: data) {
+        let boundedData = data.count > Self.maxErrorBodyBytes ? Data(data.prefix(Self.maxErrorBodyBytes)) : data
+        if let envelope = try? decoder.decode(APIErrorEnvelope.self, from: boundedData) {
             throw APIError(
                 code: envelope.error.code,
                 message: envelope.error.message,

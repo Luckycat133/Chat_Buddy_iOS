@@ -57,6 +57,7 @@ public actor RealtimeClient {
     private var stateValue: State = .idle
     private var explicitPause: Bool = false
     private var continuation: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
     /// Client-initiated heartbeat; detects half-open connections the
     /// receive loop would otherwise sit on forever.
     private var heartbeat: Task<Void, Never>?
@@ -162,6 +163,8 @@ public actor RealtimeClient {
         task = nil
         continuation?.cancel()
         continuation = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
         heartbeat?.cancel()
         heartbeat = nil
         stateValue = .idle
@@ -230,15 +233,23 @@ public actor RealtimeClient {
                 heartbeat = nil
                 let delay = min(backoff * 2, maxBackoff)
                 backoff = max(delay, 0.5)
-                do {
-                    try await sleep(delay)
-                    try Task.checkCancellation()
-                } catch { return }
-                guard self.generation == generation, !explicitPause else { return }
-                await connect()
+                reconnectTask?.cancel()
+                reconnectTask = Task { [weak self] in
+                    do {
+                        try await self?.sleep(delay)
+                        try Task.checkCancellation()
+                    } catch { return }
+                    await self?.completeReconnect(expectedGeneration: generation)
+                }
                 return
             }
         }
+    }
+
+    private func completeReconnect(expectedGeneration: UInt64) async {
+        reconnectTask = nil
+        guard generation == expectedGeneration, !explicitPause, !Task.isCancelled else { return }
+        await connect()
     }
 
     private func handle(data: Data) async {

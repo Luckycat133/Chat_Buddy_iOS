@@ -72,6 +72,8 @@ public final class CloudAppState: ObservableObject {
     private var changingSession = false
     private var revocationPending = false
     private var pushBootstrapped = false
+    private var pendingPushRoute: PushRoute?
+    private var syncTask: Task<Void, Never>?
 
     /// Non-isolated teardown on purpose — see `LegacyImporter.nonisolated deinit`
     /// (isolated deinit + release from an async frame = double free).
@@ -168,19 +170,31 @@ public final class CloudAppState: ObservableObject {
         guard let accountId = current.accountId,
               current.lifetime.isActive,
               accountDeletion != .submitting else { return }
-        do {
-            try await current.sync.initialSync(accountId: accountId)
-            try current.lifetime.check()
-            if enableRealtime { await current.realtime.connect() }
-            try current.lifetime.check()
-            if stage == .loading || stage == .offline {
-                await routeAfterSync()
+        let generation = sessionGeneration
+        syncTask?.cancel()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await current.sync.initialSync(accountId: accountId)
+                try current.lifetime.check()
+                try Task.checkCancellation()
+                if enableRealtime { await current.realtime.connect() }
+                try current.lifetime.check()
+                try Task.checkCancellation()
+                if self.isCurrentGeneration(generation), self.stage == .loading || self.stage == .offline {
+                    await self.routeAfterSync()
+                }
+            } catch {
+                guard current.lifetime.isActive, !Task.isCancelled, self.isCurrentGeneration(generation) else { return }
+                self.logger.notice("initial sync failed: \(String(describing: error), privacy: .private)")
+                self.errorMessage = "cloud_sync_unavailable"
+                self.stage = .offline
             }
-        } catch {
-            guard current.lifetime.isActive, !Task.isCancelled else { return }
-            logger.notice("initial sync failed: \(String(describing: error), privacy: .private)")
-            errorMessage = "cloud_sync_unavailable"
-            stage = .offline
+        }
+        syncTask = task
+        await task.value
+        if syncTask == task {
+            syncTask = nil
         }
     }
 
@@ -190,7 +204,10 @@ public final class CloudAppState: ObservableObject {
         do {
             stage = try await current.resolvePostSyncStage()
             errorMessage = nil
-            if stage == .ready { await bootstrapPushIfReady() }
+            if stage == .ready {
+                await bootstrapPushIfReady()
+                consumePendingPushRouteIfReady()
+            }
         } catch {
             guard current.lifetime.isActive else { return }
             stage = .offline
@@ -202,6 +219,7 @@ public final class CloudAppState: ObservableObject {
         stage = newStage
         if newStage == .ready {
             Task { await bootstrapPushIfReady() }
+            consumePendingPushRouteIfReady()
         }
     }
 
@@ -221,24 +239,53 @@ public final class CloudAppState: ObservableObject {
 
     private func bootstrapPushIfReady() async {
         let lifetime = scope.lifetime
-        guard enablePush, scope.isAuthenticatedActive, !pushBootstrapped else { return }
-        pushBootstrapped = true
+        let generation = sessionGeneration
+        guard enablePush, scope.isAuthenticatedActive, stage == .ready, !pushBootstrapped else { return }
         await push.bootstrap(shouldRegister: { lifetime.isActive }) { [weak self] route in
             Task { @MainActor [weak self] in
-                guard lifetime.isActive else { return }
-                self?.applyPushRoute(route)
+                guard let self, lifetime.isActive else { return }
+                self.handleIncomingPushRoute(route)
             }
         }
+        guard isCurrentGeneration(generation),
+              scope.lifetime === lifetime,
+              lifetime.isActive,
+              scope.isAuthenticatedActive,
+              stage == .ready else { return }
+        pushBootstrapped = true
+    }
+
+    func handleIncomingPushRoute(_ route: PushRoute) {
+        guard scope.isAuthenticatedActive else { return }
+        pendingPushRoute = route
+        if stage == .ready {
+            consumePendingPushRouteIfReady()
+        }
+    }
+
+    private func consumePendingPushRouteIfReady() {
+        guard stage == .ready, let route = pendingPushRoute else { return }
+        pendingPushRoute = nil
+        applyPushRoute(route)
     }
 
     private func applyPushRoute(_ route: PushRoute) {
         switch route {
-        case .chat, .proactiveMessage:
+        case .chat(let conversationId):
             selectedTab = .chats
-        case .friendRequest, .groupInvitation:
+            pendingDeepLink = .chat(conversationId: conversationId)
+        case .proactiveMessage(let conversationId, _):
+            selectedTab = .chats
+            pendingDeepLink = .chat(conversationId: conversationId)
+        case .friendRequest(let requestId):
             selectedTab = .contacts
-        case .moment:
+            pendingDeepLink = .friendRequest(requestId: requestId)
+        case .groupInvitation(let invitationId):
+            selectedTab = .contacts
+            pendingDeepLink = .groupInvitation(invitationId: invitationId)
+        case .moment(let momentId):
             selectedTab = .moments
+            pendingDeepLink = .moment(momentId: momentId)
         }
     }
 
@@ -354,9 +401,12 @@ public final class CloudAppState: ObservableObject {
     }
 
     private func clearAccountPresentation() {
+        syncTask?.cancel()
+        syncTask = nil
         sessionGeneration = UUID()
         lastRealtimeEvent = nil
         pendingDeepLink = nil
+        pendingPushRoute = nil
         router.pending = nil
         revocationPending = false
         pushBootstrapped = false
@@ -398,10 +448,13 @@ public final class CloudAppState: ObservableObject {
     private func endSession(eraseCache: Bool) async -> Bool {
         changingSession = true
         defer { changingSession = false }
+        syncTask?.cancel()
+        syncTask = nil
         let previous = scope
         previous.lifetime.end()
         stage = .loading
         clearAccountPresentation()
+        await previous.realtime.disconnect()
         await previous.stop()
         if enablePush { await push.unregister() }
         var cleared = await auth.clear()
