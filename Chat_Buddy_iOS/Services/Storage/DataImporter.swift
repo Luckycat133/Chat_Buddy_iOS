@@ -23,6 +23,12 @@ protocol StoreReloading {
 struct DataImporter {
     static let minimumSupportedVersion = "0.1.0"
 
+    private static let backupDecoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+
     @discardableResult
     static func importBackup(
         from data: Data,
@@ -33,8 +39,7 @@ struct DataImporter {
         appState: AppState,
         stores: [any StoreReloading]
     ) throws -> Int {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = backupDecoder
         let backup = try decoder.decode(AppBackup.self, from: data)
 
         let compat = checkCompatibility(backup)

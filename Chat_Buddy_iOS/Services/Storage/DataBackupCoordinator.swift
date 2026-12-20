@@ -43,8 +43,10 @@ import Foundation
         )
     }
 
+    private static let preferencesEncoder = JSONEncoder()
+
     func exportPortablePreferences() throws -> Data {
-        try JSONEncoder().encode(PortablePreferences(localization: localization, theme: themeManager))
+        try Self.preferencesEncoder.encode(PortablePreferences(localization: localization, theme: themeManager))
     }
 
     /// Imports a backup blob, applying it to all wired managers and reloading stores.

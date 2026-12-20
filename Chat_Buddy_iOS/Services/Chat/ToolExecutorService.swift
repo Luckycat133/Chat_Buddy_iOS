@@ -16,6 +16,8 @@ struct WebSearchTool: AITool {
     let name = "web_search"
     let description = "Search the web for up-to-date information. Use when asked about current events, facts, or anything requiring fresh data. Arguments: plain search query string."
 
+    private static let responseDecoder = JSONDecoder()
+
     func execute(arguments: String) async throws -> String {
         let query = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return "No query provided." }
@@ -36,7 +38,7 @@ struct WebSearchTool: AITool {
             return "Search service temporarily unavailable."
         }
 
-        let decoded = try JSONDecoder().decode(DDGResponse.self, from: data)
+        let decoded = try Self.responseDecoder.decode(DDGResponse.self, from: data)
         return decoded.summary
     }
 

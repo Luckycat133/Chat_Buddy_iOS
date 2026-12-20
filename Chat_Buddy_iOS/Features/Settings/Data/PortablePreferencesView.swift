@@ -40,9 +40,11 @@ struct PortablePreferencesView: View {
         }
     }
 
+    private static let encoder = JSONEncoder()
+
     private func exportPreferences() {
         do {
-            document = BackupDocument(data: try JSONEncoder().encode(
+            document = BackupDocument(data: try Self.encoder.encode(
                 PortablePreferences(localization: localization, theme: theme)
             ))
             showExporter = true
