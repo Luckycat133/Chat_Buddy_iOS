@@ -163,25 +163,37 @@ struct DataImporter {
         defer { try? fileManager.removeItem(at: tempDir) }
 
         var count = 0
-        var success = true
+        var hasUnsafeEntry = false
         for (filename, data) in images {
             let safeName = URL(fileURLWithPath: filename).lastPathComponent
             guard !safeName.isEmpty, safeName != ".", safeName != ".." else { continue }
+            if filename.contains("/") || filename.contains("\\") || filename == "." || filename == ".." {
+                hasUnsafeEntry = true
+                continue
+            }
             let target = tempDir.appendingPathComponent(safeName)
+            var isSymlink = false
             if let values = try? target.resourceValues(forKeys: [.isSymbolicLinkKey]),
                values.isSymbolicLink == true {
-                success = false
+                isSymlink = true
+            } else if let attrs = try? fileManager.attributesOfItem(atPath: target.path),
+                      (attrs[.type] as? FileAttributeType) == .typeSymbolicLink {
+                isSymlink = true
+            }
+            if isSymlink {
+                hasUnsafeEntry = true
+                try? fileManager.removeItem(at: target)
                 continue
             }
             do {
                 try data.write(to: target, options: .atomic)
                 count += 1
             } catch {
-                success = false
+                hasUnsafeEntry = true
             }
         }
 
-        if success, count > 0 || images.isEmpty {
+        if count > 0 || images.isEmpty {
             let existing = try fileManager.contentsOfDirectory(
                 at: directory,
                 includingPropertiesForKeys: nil,
@@ -202,7 +214,7 @@ struct DataImporter {
                     }
                     try fileManager.moveItem(at: file, to: dest)
                 } catch {
-                    success = false
+                    hasUnsafeEntry = true
                 }
             }
         }
