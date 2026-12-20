@@ -31,16 +31,18 @@ public enum ModelContainerFactory {
             .map { String(format: "%02x", $0) }.joined()
         let directory = root.appendingPathComponent(key, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let storeURL = directory.appendingPathComponent("cache.store")
         let config = ModelConfiguration(
             "AccountCache",
             schema: schema,
-            url: directory.appendingPathComponent("cache.store"),
+            url: storeURL,
             cloudKitDatabase: .none,
         )
         let destination = try ModelContainer(for: schema, configurations: [config])
         if storageRoot == nil {
             let previous = ModelConfiguration("ChatBuddyCloudCache", schema: schema)
-            if FileManager.default.fileExists(atPath: previous.url.path) {
+            if previous.url.standardizedFileURL != storeURL.standardizedFileURL,
+               FileManager.default.fileExists(atPath: previous.url.path) {
                 let legacy = try ModelContainer(for: schema, configurations: [previous])
                 try migrateLegacyOutbox(accountId: accountId, from: legacy, to: destination)
             }

@@ -59,7 +59,7 @@ See the [documentation index](docs/README.md) for architecture ([ARCHITECTURE.md
 
 ## 📝 Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) ([简体中文](CHANGELOG_zh.md)) for full version history (latest documented milestone: **v0.11.3**).
+See [CHANGELOG.md](CHANGELOG.md) ([简体中文](CHANGELOG_zh.md)) for full version history (latest documented release: **v0.11.9**, with fixes queued under **[Unreleased]**).
 
 ## 📄 License
 

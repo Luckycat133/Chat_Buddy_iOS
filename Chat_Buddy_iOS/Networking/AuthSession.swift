@@ -309,6 +309,9 @@ public nonisolated final class KeychainStore: @unchecked Sendable {
         self.serviceName = serviceName
     }
 
+    /// Effective service name for callers that omit an explicit service override.
+    var effectiveServiceName: String { serviceName }
+
     public nonisolated enum KeychainError: Error, Sendable {
         case unhandled(OSStatus)
         case decode(String)
