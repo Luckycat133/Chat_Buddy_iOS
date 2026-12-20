@@ -197,30 +197,62 @@ struct DataImporter {
         }
 
         if count > 0 || images.isEmpty {
+            let existingBackupEntries: [String: URL]
             if !hasUnsafeEntry {
-                let existing = try fileManager.contentsOfDirectory(
+                let backupDir = tempDir.deletingLastPathComponent().appendingPathComponent("_import_prev_\(UUID().uuidString)", isDirectory: true)
+                try? fileManager.createDirectory(at: backupDir, withIntermediateDirectories: true)
+                var stagedBackups: [String: URL] = [:]
+                let existing = (try? fileManager.contentsOfDirectory(
                     at: directory,
-                    includingPropertiesForKeys: nil,
+                    includingPropertiesForKeys: [.isSymbolicLinkKey],
                     options: [.skipsHiddenFiles]
-                )
-                for file in existing where !file.hasDirectoryPath && file.lastPathComponent != "_import_tmp" {
-                    try? fileManager.removeItem(at: file)
-                }
-
-                let imported = try fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: [.isSymbolicLinkKey])
-                for file in imported {
+                )) ?? []
+                for file in existing where !file.hasDirectoryPath && file.lastPathComponent != "_import_tmp" && !file.lastPathComponent.hasPrefix("_import_prev_") {
                     let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey])
                     if values?.isSymbolicLink == true { continue }
-                    let dest = directory.appendingPathComponent(file.lastPathComponent)
-                    do {
-                        if fileManager.fileExists(atPath: dest.path) {
-                            try fileManager.removeItem(at: dest)
-                        }
-                        try fileManager.moveItem(at: file, to: dest)
-                    } catch {
-                        hasUnsafeEntry = true
+                    let backupURL = backupDir.appendingPathComponent(file.lastPathComponent)
+                    if (try? fileManager.moveItem(at: file, to: backupURL)) != nil {
+                        stagedBackups[file.lastPathComponent] = backupURL
                     }
                 }
+                existingBackupEntries = stagedBackups
+            } else {
+                existingBackupEntries = [:]
+            }
+
+            let imported = try fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: [.isSymbolicLinkKey])
+            var movedNames = Set<String>()
+            for file in imported {
+                let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey])
+                if values?.isSymbolicLink == true { continue }
+                let dest = directory.appendingPathComponent(file.lastPathComponent)
+                do {
+                    if fileManager.fileExists(atPath: dest.path) {
+                        try fileManager.removeItem(at: dest)
+                    }
+                    try fileManager.moveItem(at: file, to: dest)
+                    movedNames.insert(file.lastPathComponent)
+                } catch {
+                    hasUnsafeEntry = true
+                }
+            }
+
+            if !hasUnsafeEntry {
+                for (name, backupURL) in existingBackupEntries where !movedNames.contains(name) {
+                    try? fileManager.removeItem(at: backupURL)
+                }
+            } else {
+                for (name, backupURL) in existingBackupEntries {
+                    let dest = directory.appendingPathComponent(name)
+                    if !fileManager.fileExists(atPath: dest.path) {
+                        try? fileManager.moveItem(at: backupURL, to: dest)
+                    } else {
+                        try? fileManager.removeItem(at: backupURL)
+                    }
+                }
+            }
+            if let backupParent = existingBackupEntries.values.first?.deletingLastPathComponent() {
+                try? fileManager.removeItem(at: backupParent)
             }
         }
 

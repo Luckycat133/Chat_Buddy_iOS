@@ -105,7 +105,7 @@ Text(localization.t("moments_view_all", params: ["n": "5"]))
 
 The Moments tab is fully AI-driven. Key points for development:
 
-- **Images** are stored as JPEG files in `FileManager.documentDirectory/moments/`. Filenames (UUIDs) are stored in `MomentPost.imagePaths`.
+- **Images** are stored as JPEG files in `FileManager.documentDirectory/moments/`. Filenames (UUIDs) are stored in `MomentPost.imagePaths`. Imports stage existing files in a temporary backup and roll back on failure.
 - **AI orchestration** runs in a `Task` tied to the lifetime of `MomentsView`. It cancels automatically when the user navigates away.
 - **Sheet binding**: sheets use `PostID: Identifiable` (a thin `String` wrapper) so that the sheet item is the post ID, not the post struct — avoiding stale value-type copies.
 - **Seeding** only happens once (when `posts.isEmpty`). Reset by clearing `chat-buddy:moments` from UserDefaults.

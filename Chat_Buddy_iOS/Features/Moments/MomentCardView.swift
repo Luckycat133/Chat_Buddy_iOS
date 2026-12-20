@@ -142,7 +142,7 @@ struct MomentCardView: View {
                 let targetURL = url
                 let maxDimension = maxPixelSize
                 let loaded: UIImage? = await Task.detached(priority: .utility) {
-                    MomentCardView.loadDownsampledImage(at: targetURL, maxPixelSize: maxDimension)
+                    await MomentCardView.loadDownsampledImage(at: targetURL, maxPixelSize: maxDimension)
                 }.value
                 guard !Task.isCancelled else { return }
                 if let loaded {
@@ -161,7 +161,7 @@ struct MomentCardView: View {
         return cache
     }()
 
-    private static func loadDownsampledImage(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
+    private nonisolated static func loadDownsampledImage(at url: URL, maxPixelSize: CGFloat) -> UIImage? { {
         guard url.isFileURL else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceShouldCache: false,

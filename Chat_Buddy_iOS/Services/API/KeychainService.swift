@@ -197,7 +197,7 @@ enum KeychainService {
         guard CFGetTypeID(cfValue) == SecAccessControlGetTypeID() else {
             return (nil, accessible)
         }
-        return (cfValue as! SecAccessControl, accessible)
+        return ((cfValue as? SecAccessControl), accessible)
     }
 
     private static func copyExistingData(for key: String, context: LAContext? = nil) throws -> Data? {
