@@ -105,8 +105,7 @@ struct MomentCardView: View {
         let url = store.imageURL(for: filename)
         return Group {
             #if os(iOS)
-            if let data = try? Data(contentsOf: url),
-               let ui = UIImage(data: data) {
+            if let ui = Self.cachedImage(for: url) {
                 Image(uiImage: ui)
                     .resizable()
                     .scaledToFill()
@@ -125,8 +124,7 @@ struct MomentCardView: View {
         let url = store.imageURL(for: filename)
         return Group {
             #if os(iOS)
-            if let data = try? Data(contentsOf: url),
-               let ui = UIImage(data: data) {
+            if let ui = Self.cachedImage(for: url) {
                 Image(uiImage: ui)
                     .resizable()
                     .scaledToFill()
@@ -140,6 +138,34 @@ struct MomentCardView: View {
             #endif
         }
     }
+
+    #if os(iOS)
+    private static let imageCache: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.countLimit = 96
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    private static func cachedImage(for url: URL) -> UIImage? {
+        let key = url as NSURL
+        if let cached = imageCache.object(forKey: key) {
+            return cached
+        }
+        guard let data = try? Data(contentsOf: url),
+              let image = UIImage(data: data) else {
+            return nil
+        }
+        let cost: Int
+        if let cgImage = image.cgImage {
+            cost = cgImage.bytesPerRow * cgImage.height
+        } else {
+            cost = data.count
+        }
+        imageCache.setObject(image, forKey: key, cost: cost)
+        return image
+    }
+    #endif
 
     // MARK: - Location
 

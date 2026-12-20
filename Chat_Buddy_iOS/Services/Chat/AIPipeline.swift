@@ -39,7 +39,12 @@ enum AIPipeline {
 
     // MARK: - System Prompt Cache
 
-    private static let systemPromptCache = NSCache<NSString, NSString>()
+    private static let systemPromptCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 2 * 1024 * 1024
+        return cache
+    }()
     private static let cacheTimestampKey = "aipipeline_cache_timestamp"
 
     private static func cacheKeyComponents(for personaId: String, aiLanguageCode: String, intimacyLevel: Int, memoryBlockHash: String, ragContextHash: String) -> String {
@@ -266,7 +271,7 @@ enum AIPipeline {
             """
         }
 
-        systemPromptCache.setObject(prompt as NSString, forKey: cacheKey as NSString)
+        systemPromptCache.setObject(prompt as NSString, forKey: cacheKey as NSString, cost: prompt.utf8.count)
         return prompt
     }
 

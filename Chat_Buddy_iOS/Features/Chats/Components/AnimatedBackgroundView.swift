@@ -122,6 +122,7 @@ struct ParticleKitView: UIViewRepresentable {
 }
 
 private final class ParticleScene: SKScene {
+    private static let sparkTexture: SKTexture = SKTexture(imageNamed: "spark")
     private let emitterName: String
     /// Non-isolated teardown on purpose — see `LegacyImporter.nonisolated deinit`.
     /// Under `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` this type gets an isolated
@@ -134,7 +135,10 @@ private final class ParticleScene: SKScene {
         super.init(size: CGSize(width: 390, height: 844))
     }
 
-    required init?(coder aDecoder: NSCoder) { fatalError() }
+    required init?(coder aDecoder: NSCoder) {
+        self.emitterName = "Stars"
+        super.init(coder: aDecoder)
+    }
 
     override func didMove(to view: SKView) {
         // Load .sks emitter; fall back to a programmatic emitter if file not found
@@ -167,7 +171,7 @@ private final class ParticleScene: SKScene {
             e.particleScaleRange  = 0.04
             e.particleColor       = UIColor.white
             e.particleColorBlendFactor = 1
-            e.particleTexture     = SKTexture(imageNamed: "spark")
+            e.particleTexture     = Self.sparkTexture
         case "Rain":
             e.particleBirthRate   = 200
             e.particleLifetime    = 1.5

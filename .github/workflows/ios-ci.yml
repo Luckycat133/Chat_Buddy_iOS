@@ -6,6 +6,9 @@ on:
     branches:
       - main
       - 'chore/refactor-redundancy-*'
+      - 'refactor/*'
+      - 'docs/*'
+      - 'dev/*'
 
 permissions:
   contents: read

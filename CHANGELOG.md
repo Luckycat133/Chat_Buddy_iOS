@@ -9,6 +9,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Coalesce concurrent `SyncCoordinator` sync runs into a single-flight task so overlapping foreground, reconnect, or manual refreshes do not race.
+- Defer onboarding push registration until after onboarding completion and account readiness are settled.
+- Preserve active navigation/route state across sync and lifecycle transitions without resetting user context.
+- Cancel in-flight reconnect tasks on disconnect/teardown and generation changes so stale sockets cannot reschedule reconnects.
+- Cap HTTP error response body reads in `HTTPClient` to prevent unbounded memory growth on large error payloads.
+
 ## [0.11.9] - 2026-12-02
 
 - Share JSON payload encoding across realtime, sync and requests to preserve nested values without a runtime crash or double encoding. Guard reconnect callbacks by connection generation; heartbeat failure reconnects with backoff and old sockets cannot close a replacement.
