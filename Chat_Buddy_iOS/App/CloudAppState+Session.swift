@@ -56,7 +56,6 @@ extension CloudAppState {
         } catch {
             stage = .unauthenticated
             errorMessage = error.localizedDescription
-            changingSession = false
             throw error
         }
     }
@@ -122,6 +121,7 @@ extension CloudAppState {
         previous.lifetime.end()
         if enablePush { await push.unregister() }
         var cleared = await auth.clear()
+        var skippedCacheEraseDueToGeneration = false
         if eraseCache && sessionGeneration == expectedGeneration {
             do {
                 try previous.container.erase()
@@ -130,7 +130,7 @@ extension CloudAppState {
                 logger.error("account cache erase failed")
             }
         } else if eraseCache {
-            cleared = false
+            skippedCacheEraseDueToGeneration = true
             logger.warning("skipped account cache erase due to stale session generation")
         }
         if sessionGeneration == expectedGeneration {
@@ -143,12 +143,12 @@ extension CloudAppState {
             )
             stage = .unauthenticated
             if !cleared {
-                errorMessage = "cloud_account_cleanup_failed"
-                logger.warning("endSession completed with incomplete cleanup (eraseCache=\(eraseCache))")
+                errorMessage = skippedCacheEraseDueToGeneration ? "cloud_account_cache_erase_skipped" : "cloud_account_cleanup_failed"
+                logger.warning("endSession completed with incomplete cleanup (eraseCache=\(eraseCache), skippedCacheEraseDueToGeneration=\(skippedCacheEraseDueToGeneration))")
             }
         } else if previousGeneration != sessionGeneration {
             logger.notice("skipped stale endSession scope/stage reset after session transition")
         }
-        return cleared
+        return cleared && !skippedCacheEraseDueToGeneration
     }
 }

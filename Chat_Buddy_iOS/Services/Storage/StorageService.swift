@@ -247,8 +247,8 @@ nonisolated final class StorageService {
 
         if Thread.isMainThread {
             // Do not pump RunLoop.current on the main thread during exportAll().
-            // Cancel in-flight tasks for keys being exported so stale writes cannot
-            // race with the snapshot, and export currently persisted state.
+            // Cancel in-flight tasks so stale writes cannot race with the snapshot,
+            // and export currently persisted state.
             let remainingCount = asyncTasksLock.withLock { pendingAsyncTasks.count }
             Self.logger.debug("exportAll called on main thread with \(remainingCount) pending async write(s); cancelling without blocking main run loop")
             cancelAllPendingAsyncTasks()

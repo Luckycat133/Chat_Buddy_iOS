@@ -20,6 +20,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Isolate Moments import staging per UUID and mark malformed/empty filenames as unsafe to prevent accidental wipe.
 - Deduplicate `OutboxMutation` rows during `ModelContainerFactory.migrateLegacyOutbox` while preserving conflict checks.
 - Load and downsample Moments feed images off the main actor via `AsyncMomentPhotoView` and `CGImageSource`.
+- Split large views, entry points, and SSE clients into `+Extension.swift` files and synchronize `Localizable.xcstrings` localization entries.
+- Guard `CloudAppState.establishSession` and `endSession` generation transitions, distinguish skipped cache erasure from cleanup failures, and refuse biometric-downgrade Keychain rollbacks.
 
 ## [0.11.9] - 2026-12-02
 

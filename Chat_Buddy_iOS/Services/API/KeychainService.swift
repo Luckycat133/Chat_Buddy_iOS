@@ -156,12 +156,8 @@ enum KeychainService {
                 }
                 var rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
                 if rollbackStatus != errSecSuccess && existingAccessControl != nil {
-                    // If restoring the original SecAccessControl fails, fall back to accessibility-only
-                    // so the existing secret is still recovered rather than permanently lost.
-                    logger.warning("SecAccessControl restore failed for key \(key, privacy: .public) (status=\(rollbackStatus, privacy: .public)); falling back to accessibility-only rollback (biometric binding downgraded)")
-                    rollbackQuery.removeValue(forKey: kSecAttrAccessControl)
-                    rollbackQuery[kSecAttrAccessible] = existingAccessible ?? accessible
-                    rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
+                    logger.error("SecAccessControl restore failed for key \(key, privacy: .public) (status=\(rollbackStatus, privacy: .public)); refusing biometric downgrade rollback")
+                    throw KeychainError.rollbackFailed(addStatus: addStatus, rollbackStatus: rollbackStatus)
                 }
                 if rollbackStatus != errSecSuccess {
                     logger.error("Failed to rollback item for key \(key, privacy: .public): originalUpdateStatus=\(updateStatus), addStatus=\(addStatus), rollbackStatus=\(rollbackStatus)")
