@@ -231,17 +231,22 @@ nonisolated final class StorageService {
     func exportAll() -> [String: Data] {
         let pendingTasks = asyncTasksLock.withLock { Array(pendingAsyncTasks.values) }
         if !pendingTasks.isEmpty {
-            let group = DispatchGroup()
-            for entry in pendingTasks {
-                group.enter()
-                Task {
-                    _ = await entry.task.result
-                    group.leave()
+            if Thread.isMainThread {
+                Self.logger.debug("exportAll called on main thread with \(pendingTasks.count) pending async write(s); cancelling stale tasks without blocking")
+                cancelAllPendingAsyncTasks()
+            } else {
+                let group = DispatchGroup()
+                for entry in pendingTasks {
+                    group.enter()
+                    Task {
+                        _ = await entry.task.result
+                        group.leave()
+                    }
                 }
-            }
-            let waitResult = group.wait(timeout: .now() + 5)
-            if waitResult == .timedOut {
-                Self.logger.warning("exportAll timed out waiting for \(pendingTasks.count) pending async write(s); exporting current persisted state")
+                let waitResult = group.wait(timeout: .now() + 5)
+                if waitResult == .timedOut {
+                    Self.logger.warning("exportAll timed out waiting for \(pendingTasks.count) pending async write(s); exporting current persisted state")
+                }
             }
         }
         var result: [String: Data] = [:]

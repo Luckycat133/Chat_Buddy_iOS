@@ -73,8 +73,24 @@ struct DataImporter {
         do {
             if let raw = backup.storageData {
                 try validateStorageData(raw, decoder: decoder)
-                previousStorageSnapshot = StorageService.shared.captureSnapshot(for: raw.keys)
+                var snapshotKeys = Set(raw.keys)
+                if backup.momentsImages != nil {
+                    snapshotKeys.insert("moments")
+                }
+                if backup.apiConfig != nil {
+                    snapshotKeys.insert("apiConfig")
+                }
+                if backup.apiProfiles != nil {
+                    snapshotKeys.insert("apiProfiles")
+                }
+                previousStorageSnapshot = StorageService.shared.captureSnapshot(for: snapshotKeys)
                 count += try StorageService.shared.importAllValidated(raw)
+            } else if backup.momentsImages != nil || backup.apiConfig != nil || backup.apiProfiles != nil {
+                var snapshotKeys = Set<String>()
+                if backup.momentsImages != nil { snapshotKeys.insert("moments") }
+                if backup.apiConfig != nil { snapshotKeys.insert("apiConfig") }
+                if backup.apiProfiles != nil { snapshotKeys.insert("apiProfiles") }
+                previousStorageSnapshot = StorageService.shared.captureSnapshot(for: snapshotKeys)
             }
 
             if let images = backup.momentsImages {
@@ -345,10 +361,14 @@ struct DataImporter {
                     cleanupMomentsBackup(dir: stagedDir)
                     throw DataImportError(message: "Failed to inspect existing Moments images: \(error.localizedDescription)")
                 }
+                let candidateFiles = existing.filter {
+                    !$0.hasDirectoryPath
+                    && !$0.lastPathComponent.hasPrefix("_import_tmp")
+                    && !$0.lastPathComponent.hasPrefix("_import_prev_")
+                    && ((try? $0.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true)
+                }
                 var backupErrors: [String] = []
-                for file in existing where !file.hasDirectoryPath && !file.lastPathComponent.hasPrefix("_import_tmp") && !file.lastPathComponent.hasPrefix("_import_prev_") {
-                    let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey])
-                    if values?.isSymbolicLink == true { continue }
+                for file in candidateFiles {
                     let backupURL = stagedDir.appendingPathComponent(file.lastPathComponent)
                     do {
                         try fileManager.moveItem(at: file, to: backupURL)
@@ -488,8 +508,16 @@ struct DataImporter {
     }
 
     private static func compareVersions(_ a: String, _ b: String) -> ComparisonResult {
-        let aParts = a.split(separator: ".").compactMap { Int($0) }
-        let bParts = b.split(separator: ".").compactMap { Int($0) }
+        func parseComponents(_ version: String) -> [Int] {
+            let core = version.split(separator: "-", maxSplits: 1).first.map(String.init) ?? version
+            let cleanCore = core.split(separator: "+", maxSplits: 1).first.map(String.init) ?? core
+            return cleanCore.split(separator: ".").map { part in
+                let digits = part.prefix(while: { $0.isNumber })
+                return Int(digits) ?? 0
+            }
+        }
+        let aParts = parseComponents(a)
+        let bParts = parseComponents(b)
         let maxLen = max(aParts.count, bParts.count)
         for i in 0..<maxLen {
             let aVal = i < aParts.count ? aParts[i] : 0

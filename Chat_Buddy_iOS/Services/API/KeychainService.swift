@@ -164,10 +164,10 @@ enum KeychainService {
                     rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
                 }
                 if rollbackStatus != errSecSuccess {
-                    logger.error("Failed to rollback item for key \(key): addStatus=\(addStatus), rollbackStatus=\(rollbackStatus)")
+                    logger.error("Failed to rollback item for key \(key, privacy: .public): originalUpdateStatus=\(updateStatus), addStatus=\(addStatus), rollbackStatus=\(rollbackStatus)")
                     throw KeychainError.rollbackFailed(addStatus: addStatus, rollbackStatus: rollbackStatus)
                 }
-                logger.error("Failed to add updated item for key \(key): \(addStatus)")
+                logger.error("Failed to add updated item for key \(key, privacy: .public): originalUpdateStatus=\(updateStatus), addStatus=\(addStatus)")
                 throw KeychainError.itemAddFailed(addStatus)
             }
 
