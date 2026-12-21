@@ -476,7 +476,7 @@ struct DataImporter {
                     throw DataImportError(message: "Failed to restore Moments images atomically; rolled back previous images.\(rollbackNote)")
                 }
             } else {
-                throw DataImportError(message: "Failed to stage Moments images for import.")
+                throw DataImportError(message: "Failed to stage Moments images for import (\(count) staged, writeOrMoveFailure=\(hasWriteOrMoveFailure)).")
             }
         }
 

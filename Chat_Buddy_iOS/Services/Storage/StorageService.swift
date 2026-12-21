@@ -272,6 +272,7 @@ nonisolated final class StorageService {
             if waitResult == .timedOut {
                 let remainingCount = asyncTasksLock.withLock { pendingAsyncTasks.count }
                 Self.logger.warning("exportAll timed out waiting for \(remainingCount) pending async write(s); exporting current persisted state")
+                cancelAllPendingAsyncTasks()
             }
         }
     }
