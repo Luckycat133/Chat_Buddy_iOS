@@ -9,13 +9,13 @@ extension CloudAppState {
         guard !changingSession, accountDeletion != .submitting, !accountId.isEmpty else {
             throw CancellationError()
         }
-        let nextContainer = try makeAccountContainer(accountId)
         changingSession = true
         defer {
             if changingSession {
                 changingSession = false
             }
         }
+        let nextContainer = try makeAccountContainer(accountId)
         do {
             let next = CloudAccountScope(
                 accountId: accountId,

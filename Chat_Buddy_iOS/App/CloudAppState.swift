@@ -201,16 +201,19 @@ public final class CloudAppState: ObservableObject {
 
     func routeAfterSync() async {
         let current = scope
-        guard current.isAuthenticatedActive else { return }
+        let generation = sessionGeneration
+        guard current.isAuthenticatedActive, isCurrentGeneration(generation) else { return }
         do {
-            stage = try await current.resolvePostSyncStage()
+            let resolvedStage = try await current.resolvePostSyncStage()
+            guard isCurrentGeneration(generation), isCurrentLifetime(current.lifetime), current.isAuthenticatedActive else { return }
+            stage = resolvedStage
             errorMessage = nil
             if stage == .ready {
                 await bootstrapPushIfReady()
                 consumePendingPushRouteIfReady()
             }
         } catch {
-            guard current.lifetime.isActive else { return }
+            guard current.lifetime.isActive, isCurrentGeneration(generation) else { return }
             stage = .offline
             errorMessage = "cloud_onboarding_unavailable"
         }
