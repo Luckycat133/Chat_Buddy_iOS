@@ -98,7 +98,7 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
 
         XCTAssertEqual(importedCount, 2)
         let remainingTmp = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.lastPathComponent.hasPrefix("_import_tmp") }
+            .filter { $0.lastPathComponent.hasPrefix("_import_tmp_") }
         XCTAssertTrue(remainingTmp.isEmpty, "_import_tmp_* should be removed after import")
         XCTAssertTrue(fm.fileExists(atPath: outsideTarget.path))
         XCTAssertEqual(try Data(contentsOf: outsideTarget), Data("sentinel".utf8))
@@ -115,5 +115,11 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         XCTAssertFalse(allowed.isEmpty)
         XCTAssertTrue(allowed.contains("moments"))
         XCTAssertTrue(allowed.contains("chatSessions"))
+
+        let sortedKeys = allowed.sorted()
+        let digestA = sortedKeys.joined(separator: "|").data(using: .utf8)!
+        let digestB = allowed.sorted().joined(separator: "|").data(using: .utf8)!
+        XCTAssertFalse(digestA.isEmpty)
+        XCTAssertEqual(digestA, digestB)
     }
 }

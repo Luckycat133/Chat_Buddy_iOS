@@ -196,7 +196,7 @@ struct DataImporter {
             }
         }
 
-        if count > 0 || images.isEmpty {
+        if count > 0 || (images.isEmpty && !hasUnsafeEntry) {
             let existingBackupEntries: [String: URL]
             if !hasUnsafeEntry {
                 let backupDir = tempDir.deletingLastPathComponent().appendingPathComponent("_import_prev_\(UUID().uuidString)", isDirectory: true)

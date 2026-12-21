@@ -47,7 +47,7 @@ Background refresh is opportunistic: iOS decides when `BackgroundTasks` run, so 
 3. The project uses standard iOS frameworks and requires no complex third-party setup.
 4. Set your run destination and hit `Cmd + R`.
 
-Pull requests are also built and unit-tested on GitHub Actions using the macOS 26 runner and Xcode 26.5 (Swift Testing & XCTest suites in `Chat_Buddy_iOSTests`, with 296+ tests verified on Simulator prior to Round 4/5 refactoring; the previous `v0.11.2` CI baseline was 244 tests across 26 suites). Large views, app delegates, and SSE clients are decomposed into focused `+Extension.swift` files under Xcode synchronized folder groups.
+Pull requests are also built and unit-tested on GitHub Actions using the macOS 26 runner and Xcode 26.5 (Swift Testing & XCTest suites in `Chat_Buddy_iOSTests`, with 296+ tests verified on Simulator prior to Round 4/5 refactoring; baseline commit `67e96aa`, pending full `xcodebuild test` re-verification on `refactor/audit-20261220`). Large views, app delegates, and SSE clients are decomposed into focused `+Extension.swift` files under Xcode synchronized folder groups.
 
 ### Terminal Build & Test
 

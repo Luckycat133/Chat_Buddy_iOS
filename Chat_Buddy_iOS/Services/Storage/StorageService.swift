@@ -120,8 +120,10 @@ nonisolated final class StorageService {
                     try Task.checkCancellation()
                     let keyName = fullKey
                     let payload = data
+                    let targetDefaults = self.defaults
                     await MainActor.run {
-                        UserDefaults.standard.set(payload, forKey: keyName)
+                        nonisolated(unsafe) let defaultsRef = targetDefaults
+                        defaultsRef.set(payload, forKey: keyName)
                     }
                 } catch is CancellationError {
                     Self.logger.debug("setAsync cancelled for key \"\(key)\"")
@@ -215,10 +217,26 @@ nonisolated final class StorageService {
         // Snapshot previous values before mutating so a failure can roll back.
         var previousSnapshot: [(fullKey: String, previousData: Data?)] = []
         previousSnapshot.reserveCapacity(data.count)
+        var writtenKeys: [String] = []
+        writtenKeys.reserveCapacity(data.count)
         for (key, value) in data {
             let fullKey = prefixedKey(key)
             previousSnapshot.append((fullKey, defaults.data(forKey: fullKey)))
             defaults.set(value, forKey: fullKey)
+            writtenKeys.append(fullKey)
+        }
+        // Verify persistence round-trip for every written key; roll back on mismatch.
+        for fullKey in writtenKeys {
+            if defaults.data(forKey: fullKey) == nil {
+                for entry in previousSnapshot {
+                    if let prev = entry.previousData {
+                        defaults.set(prev, forKey: entry.fullKey)
+                    } else {
+                        defaults.removeObject(forKey: entry.fullKey)
+                    }
+                }
+                throw ImportValidationError.keyNotAllowed(fullKey)
+            }
         }
         return data.count
     }
