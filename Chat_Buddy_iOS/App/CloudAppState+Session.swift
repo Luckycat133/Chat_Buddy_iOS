@@ -109,24 +109,27 @@ extension CloudAppState {
     func endSession(eraseCache: Bool) async -> Bool {
         changingSession = true
         defer { changingSession = false }
-        syncTask?.cancel()
-        syncTask = nil
         let previous = scope
+        let expectedGeneration = sessionGeneration
         stage = .loading
         clearAccountPresentation()
         accountDeletion = .idle
+        syncTask?.cancel()
+        syncTask = nil
         await previous.realtime.disconnect()
         await previous.stop()
         previous.lifetime.end()
         if enablePush { await push.unregister() }
         var cleared = await auth.clear()
-        scope = CloudAccountScope(
-            accountId: nil,
-            container: unauthenticatedContainer,
-            environment: environment,
-            auth: auth,
-            urlSession: urlSession,
-        )
+        if sessionGeneration == expectedGeneration {
+            scope = CloudAccountScope(
+                accountId: nil,
+                container: unauthenticatedContainer,
+                environment: environment,
+                auth: auth,
+                urlSession: urlSession,
+            )
+        }
         if eraseCache {
             do {
                 try previous.container.erase()
@@ -135,8 +138,10 @@ extension CloudAppState {
                 logger.error("account cache erase failed")
             }
         }
-        stage = .unauthenticated
-        if !cleared { errorMessage = "cloud_account_cleanup_failed" }
+        if sessionGeneration == expectedGeneration {
+            stage = .unauthenticated
+            if !cleared { errorMessage = "cloud_account_cleanup_failed" }
+        }
         return cleared
     }
 }
