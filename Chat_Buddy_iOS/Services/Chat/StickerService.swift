@@ -101,6 +101,6 @@ import SwiftUI
     // MARK: - Persistence
 
     private func save() {
-        StorageService.shared.set(Self.storageKey, value: StorageData(favorites: favorites, recents: recents))
+        storage.set(Self.storageKey, value: StorageData(favorites: favorites, recents: recents))
     }
 }

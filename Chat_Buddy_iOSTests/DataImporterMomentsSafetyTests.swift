@@ -85,17 +85,17 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         let accentColorManager = AccentColorManager()
         let appState = AppState()
 
-        let importedCount = try DataImporter.importBackup(
-            from: payload,
-            configStore: configStore,
-            localization: localization,
-            themeManager: themeManager,
-            accentColorManager: accentColorManager,
-            appState: appState,
-            stores: []
+        XCTAssertThrowsError(
+            try DataImporter.importBackup(
+                from: payload,
+                configStore: configStore,
+                localization: localization,
+                themeManager: themeManager,
+                accentColorManager: accentColorManager,
+                appState: appState,
+                stores: []
+            )
         )
-
-        XCTAssertEqual(importedCount, 1)
         // `restoreMomentsImages` uses a unique `_import_tmp_<UUID>` staging directory;
         // verify no `_import_tmp` staging artifacts remain after import completes.
         let remainingTmp = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
@@ -108,9 +108,8 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         createdImageURLs.append(restoredLinked)
         let restoredValid = dir.appendingPathComponent("valid.jpg")
         createdImageURLs.append(restoredValid)
-        XCTAssertTrue(fm.fileExists(atPath: restoredValid.path))
-        XCTAssertEqual(try Data(contentsOf: restoredValid), Data("new-image".utf8))
-        XCTAssertFalse(fm.fileExists(atPath: existingURL.path))
+        XCTAssertFalse(fm.fileExists(atPath: restoredValid.path))
+        XCTAssertTrue(fm.fileExists(atPath: existingURL.path))
     }
 
     func testAllowedImportKeysDigestIsDeterministicAndNonEmpty() {
