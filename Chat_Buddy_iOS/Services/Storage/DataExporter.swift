@@ -16,10 +16,12 @@ struct AppBackup: Codable {
 struct DataExporter {
     private static let logger = Logger.app(category: "DataExporter")
 
+    private static let excludedStorageKeys: Set<String> = ["apiConfig", "apiProfiles"]
+
     static func exportAll(configStore: APIConfigStore, includeSensitiveData: Bool = false) -> AppBackup {
         var sanitizedConfig: APIConfig?
         var sanitizedProfiles: [APIProfile]?
-        
+
         if includeSensitiveData {
             sanitizedConfig = configStore.activeConfig
             sanitizedProfiles = configStore.profiles
@@ -27,11 +29,11 @@ struct DataExporter {
             sanitizedConfig = configStore.activeConfig.withoutApiKey
             sanitizedProfiles = configStore.profiles.map { $0.withoutApiKey }
         }
-        
+
         return AppBackup(
             version: AppConstants.appVersion,
             exportDate: Date(),
-            storageData: StorageService.shared.exportAll().filter { !$0.key.contains("apiConfig") && !$0.key.contains("apiProfiles") },
+            storageData: StorageService.shared.exportAll().filter { !excludedStorageKeys.contains($0.key) },
             momentsImages: exportMomentsImages(),
             apiConfig: sanitizedConfig,
             apiProfiles: sanitizedProfiles,

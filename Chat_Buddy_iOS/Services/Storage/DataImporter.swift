@@ -103,9 +103,11 @@ struct DataImporter {
             if let config = backup.apiConfig {
                 previousApiConfig = configStore.activeConfig
                 configStore.activeConfig = config
-                // 如果备份中包含 API 密钥，也保存到 Keychain
+                // Sync Keychain state for active API key (including clearing when empty).
                 if !config.apiKey.isEmpty {
                     try KeychainService.set(APIConfigStore.activeKeyKey, value: config.apiKey)
+                } else {
+                    try KeychainService.delete(APIConfigStore.activeKeyKey)
                 }
                 count += 1
             }
@@ -113,10 +115,12 @@ struct DataImporter {
             if let profiles = backup.apiProfiles {
                 previousProfiles = configStore.profiles
                 configStore.profiles = profiles
-                // 如果备份中包含 API 密钥，也保存到 Keychain
+                // Sync Keychain state for profile API keys (including clearing when empty).
                 for profile in profiles {
                     if !profile.config.apiKey.isEmpty {
                         try KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
+                    } else {
+                        try KeychainService.delete(APIConfigStore.profileKeyKey(profile.id))
                     }
                 }
                 count += profiles.count
@@ -161,21 +165,27 @@ struct DataImporter {
             var rollbackErrors: [String] = []
             if let previousApiConfig {
                 configStore.activeConfig = previousApiConfig
-                if !previousApiConfig.apiKey.isEmpty {
-                    do {
+                do {
+                    if !previousApiConfig.apiKey.isEmpty {
                         try KeychainService.set(APIConfigStore.activeKeyKey, value: previousApiConfig.apiKey)
-                    } catch {
-                        let msg = "active Keychain restore failed: \(error.localizedDescription)"
-                        logger.error("\(msg, privacy: .public)")
-                        rollbackErrors.append(msg)
+                    } else {
+                        try KeychainService.delete(APIConfigStore.activeKeyKey)
                     }
+                } catch {
+                    let msg = "active Keychain restore failed: \(error.localizedDescription)"
+                    logger.error("\(msg, privacy: .public)")
+                    rollbackErrors.append(msg)
                 }
             }
             if let previousProfiles {
                 configStore.profiles = previousProfiles
-                for profile in previousProfiles where !profile.config.apiKey.isEmpty {
+                for profile in previousProfiles {
                     do {
-                        try KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
+                        if !profile.config.apiKey.isEmpty {
+                            try KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
+                        } else {
+                            try KeychainService.delete(APIConfigStore.profileKeyKey(profile.id))
+                        }
                     } catch {
                         let msg = "profile \(profile.id) Keychain restore failed: \(error.localizedDescription)"
                         logger.error("\(msg, privacy: .public)")
