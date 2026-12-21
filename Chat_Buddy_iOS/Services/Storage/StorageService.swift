@@ -280,12 +280,10 @@ nonisolated final class StorageService {
         guard !initialPending.isEmpty else { return }
 
         if Thread.isMainThread {
-            // Do not pump RunLoop.current on the main thread during exportAll().
-            // Cancel in-flight tasks so stale writes cannot race with the snapshot,
-            // and export currently persisted state.
+            // Do not block the main run loop; wait briefly only for already-finished tasks
+            // or let exportAllAsync() await in-flight writes before snapshotting.
             let remainingCount = asyncTasksLock.withLock { pendingAsyncTasks.count }
-            Self.logger.debug("exportAll called on main thread with \(remainingCount) pending async write(s); cancelling without blocking main run loop")
-            cancelAllPendingAsyncTasks()
+            Self.logger.debug("exportAll called on main thread with \(remainingCount) pending async write(s); prefer exportAllAsync() to await completion")
         } else {
             let group = DispatchGroup()
             for entry in initialPending {

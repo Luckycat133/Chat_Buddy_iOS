@@ -136,7 +136,11 @@ public actor SyncCoordinator {
             }
         }
         if !completedAllPages {
-            throw URLError(.cannotParseResponse)
+            throw NSError(
+                domain: "com.chatbuddy.ios.sync",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Sync exceeded maximum page limit (\(maxPages))."]
+            )
         }
     }
 

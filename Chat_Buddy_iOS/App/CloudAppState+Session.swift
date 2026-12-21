@@ -114,8 +114,6 @@ extension CloudAppState {
         clearAccountPresentation()
         let expectedGeneration = sessionGeneration
         accountDeletion = .idle
-        syncTask?.cancel()
-        syncTask = nil
         await previous.realtime.disconnect()
         await previous.stop()
         previous.lifetime.end()

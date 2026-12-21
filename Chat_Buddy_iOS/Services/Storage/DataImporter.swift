@@ -71,25 +71,12 @@ struct DataImporter {
 
         var importSucceeded = false
         do {
+            let snapshotKeys = backupSnapshotKeys(for: backup)
             if let raw = backup.storageData {
                 try validateStorageData(raw, decoder: decoder)
-                var snapshotKeys = Set(raw.keys)
-                if backup.momentsImages != nil {
-                    snapshotKeys.insert("moments")
-                }
-                if backup.apiConfig != nil {
-                    snapshotKeys.insert("apiConfig")
-                }
-                if backup.apiProfiles != nil {
-                    snapshotKeys.insert("apiProfiles")
-                }
                 previousStorageSnapshot = StorageService.shared.captureSnapshot(for: snapshotKeys)
                 count += try StorageService.shared.importAllValidated(raw)
-            } else if backup.momentsImages != nil || backup.apiConfig != nil || backup.apiProfiles != nil {
-                var snapshotKeys = Set<String>()
-                if backup.momentsImages != nil { snapshotKeys.insert("moments") }
-                if backup.apiConfig != nil { snapshotKeys.insert("apiConfig") }
-                if backup.apiProfiles != nil { snapshotKeys.insert("apiProfiles") }
+            } else if !snapshotKeys.isEmpty {
                 previousStorageSnapshot = StorageService.shared.captureSnapshot(for: snapshotKeys)
             }
 
@@ -106,11 +93,7 @@ struct DataImporter {
                 // Sync Keychain state for active API key (including clearing when empty),
                 // restoring configStore.activeConfig if Keychain sync fails.
                 do {
-                    if !config.apiKey.isEmpty {
-                        try KeychainService.set(APIConfigStore.activeKeyKey, value: config.apiKey)
-                    } else {
-                        try KeychainService.delete(APIConfigStore.activeKeyKey)
-                    }
+                    try syncKeychainValue(config.apiKey, forKey: APIConfigStore.activeKeyKey)
                 } catch {
                     if let previousApiConfig {
                         configStore.activeConfig = previousApiConfig
@@ -129,25 +112,13 @@ struct DataImporter {
                 var syncedProfileIDs: [UUID] = []
                 do {
                     for profile in profiles {
-                        if !profile.config.apiKey.isEmpty {
-                            try KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
-                        } else {
-                            try KeychainService.delete(APIConfigStore.profileKeyKey(profile.id))
-                        }
+                        try syncKeychainValue(profile.config.apiKey, forKey: APIConfigStore.profileKeyKey(profile.id))
                         syncedProfileIDs.append(profile.id)
                     }
                 } catch {
                     let previousByID = Dictionary(uniqueKeysWithValues: (previousProfiles ?? []).map { ($0.id, $0) })
                     for profileID in syncedProfileIDs.reversed() {
-                        if let prev = previousByID[profileID] {
-                            if !prev.config.apiKey.isEmpty {
-                                try? KeychainService.set(APIConfigStore.profileKeyKey(profileID), value: prev.config.apiKey)
-                            } else {
-                                try? KeychainService.delete(APIConfigStore.profileKeyKey(profileID))
-                            }
-                        } else {
-                            try? KeychainService.delete(APIConfigStore.profileKeyKey(profileID))
-                        }
+                        try? syncKeychainValue(previousByID[profileID]?.config.apiKey ?? "", forKey: APIConfigStore.profileKeyKey(profileID))
                     }
                     throw error
                 }
@@ -194,11 +165,7 @@ struct DataImporter {
             if let previousApiConfig {
                 configStore.activeConfig = previousApiConfig
                 do {
-                    if !previousApiConfig.apiKey.isEmpty {
-                        try KeychainService.set(APIConfigStore.activeKeyKey, value: previousApiConfig.apiKey)
-                    } else {
-                        try KeychainService.delete(APIConfigStore.activeKeyKey)
-                    }
+                    try syncKeychainValue(previousApiConfig.apiKey, forKey: APIConfigStore.activeKeyKey)
                 } catch {
                     let msg = "active Keychain restore failed: \(error.localizedDescription)"
                     logger.error("\(msg, privacy: .public)")
@@ -221,11 +188,7 @@ struct DataImporter {
                 }
                 for profile in previousProfiles {
                     do {
-                        if !profile.config.apiKey.isEmpty {
-                            try KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
-                        } else {
-                            try KeychainService.delete(APIConfigStore.profileKeyKey(profile.id))
-                        }
+                        try syncKeychainValue(profile.config.apiKey, forKey: APIConfigStore.profileKeyKey(profile.id))
                     } catch {
                         let msg = "profile \(profile.id) Keychain restore failed: \(error.localizedDescription)"
                         logger.error("\(msg, privacy: .public)")
@@ -281,6 +244,22 @@ struct DataImporter {
         // so no separate cache invalidation is needed here.
 
         return count
+    }
+
+    private static func backupSnapshotKeys(for backup: AppBackup) -> Set<String> {
+        var keys = Set(backup.storageData?.keys.map { $0 } ?? [])
+        if backup.momentsImages != nil { keys.insert("moments") }
+        if backup.apiConfig != nil { keys.insert("apiConfig") }
+        if backup.apiProfiles != nil { keys.insert("apiProfiles") }
+        return keys
+    }
+
+    private static func syncKeychainValue(_ value: String, forKey key: String) throws {
+        if !value.isEmpty {
+            try KeychainService.set(key, value: value)
+        } else {
+            try KeychainService.delete(key)
+        }
     }
 
     private static func validateStorageData(_ data: [String: Data], decoder: JSONDecoder) throws {
