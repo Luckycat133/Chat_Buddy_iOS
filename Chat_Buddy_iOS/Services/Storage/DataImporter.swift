@@ -243,6 +243,10 @@ struct DataImporter {
                     try? fileManager.removeItem(at: backupURL)
                 }
             } else {
+                for name in movedNames {
+                    let dest = directory.appendingPathComponent(name)
+                    try? fileManager.removeItem(at: dest)
+                }
                 for (name, backupURL) in existingBackupEntries {
                     let dest = directory.appendingPathComponent(name)
                     if !fileManager.fileExists(atPath: dest.path) {

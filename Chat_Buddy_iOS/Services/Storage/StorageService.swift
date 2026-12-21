@@ -68,10 +68,15 @@ nonisolated final class StorageService {
     static let maxImportItemBytes = 2 * 1024 * 1024
     static let maxImportTotalBytes = 20 * 1024 * 1024
 
+    private struct PendingAsyncTask {
+        let id: UUID
+        let task: Task<Void, Never>
+    }
+
     private let defaults: UserDefaults
     private let prefix = "chat-buddy:"
     private let asyncTasksLock = NSLock()
-    private var pendingAsyncTasks: [String: Task<Void, Never>] = [:]
+    private var pendingAsyncTasks: [String: PendingAsyncTask] = [:]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -117,9 +122,10 @@ nonisolated final class StorageService {
     func setAsync<T: Codable>(_ key: String, value: T) {
         let fullKey = prefixedKey(key)
         let defaultsBox = UnsafeSendableBox(defaults)
+        let taskID = UUID()
         let task = Task.detached(priority: .utility) { [weak self] in
             defer {
-                self?.removePendingAsyncTask(forKey: fullKey)
+                self?.removePendingAsyncTask(forKey: fullKey, id: taskID)
             }
             await withTaskCancellationHandler {
                 do {
@@ -142,9 +148,9 @@ nonisolated final class StorageService {
         }
         asyncTasksLock.lock()
         let previous = pendingAsyncTasks[fullKey]
-        pendingAsyncTasks[fullKey] = task
+        pendingAsyncTasks[fullKey] = PendingAsyncTask(id: taskID, task: task)
         asyncTasksLock.unlock()
-        previous?.cancel()
+        previous?.task.cancel()
     }
 
     func remove(_ key: String) {
@@ -232,13 +238,15 @@ nonisolated final class StorageService {
             writtenKeys.append(fullKey)
         }
         // Verify persistence round-trip for every written key; roll back on mismatch.
-        for fullKey in writtenKeys {
-            if defaults.data(forKey: fullKey) == nil {
+        for (index, fullKey) in writtenKeys.enumerated() {
+            let expected = data[String(fullKey.dropFirst(prefix.count))]
+            let persisted = defaults.data(forKey: fullKey)
+            if persisted == nil || persisted != expected {
                 var rollbackFailures: [String] = []
                 for entry in previousSnapshot {
                     if let prev = entry.previousData {
                         defaults.set(prev, forKey: entry.fullKey)
-                        if defaults.data(forKey: entry.fullKey) == nil {
+                        if defaults.data(forKey: entry.fullKey) != prev {
                             rollbackFailures.append(entry.fullKey)
                         }
                     } else {
@@ -251,15 +259,18 @@ nonisolated final class StorageService {
                 if !rollbackFailures.isEmpty {
                     Self.logger.error("Rollback verification failed for keys: \(rollbackFailures.joined(separator: ", "), privacy: .public)")
                 }
+                _ = index
                 throw ImportValidationError.persistenceVerificationFailed(key: fullKey)
             }
         }
         return data.count
     }
 
-    private func removePendingAsyncTask(forKey key: String) {
+    private func removePendingAsyncTask(forKey key: String, id: UUID) {
         asyncTasksLock.withLock {
-            _ = pendingAsyncTasks.removeValue(forKey: key)
+            if pendingAsyncTasks[key]?.id == id {
+                pendingAsyncTasks.removeValue(forKey: key)
+            }
         }
     }
 
