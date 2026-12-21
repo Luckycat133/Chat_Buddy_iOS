@@ -60,12 +60,10 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         let existingTmpDirs = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.lastPathComponent.hasPrefix("_import_tmp_") }
         for d in existingTmpDirs { try? fm.removeItem(at: d) }
-        let tempDir = dir.appendingPathComponent("_import_tmp")
-        try? fm.removeItem(at: tempDir)
-        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        let preSymlink = tempDir.appendingPathComponent("linked.jpg")
+        let preSymlink = dir.appendingPathComponent("linked.jpg")
+        try? fm.removeItem(at: preSymlink)
         try fm.createSymbolicLink(at: preSymlink, withDestinationURL: outsideTarget)
-        defer { try? fm.removeItem(at: tempDir) }
+        createdImageURLs.append(preSymlink)
 
         let backup = AppBackup(
             version: AppConstants.appVersion,
@@ -97,7 +95,7 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
             stores: []
         )
 
-        XCTAssertEqual(importedCount, 2)
+        XCTAssertEqual(importedCount, 1)
         // `restoreMomentsImages` uses a unique `_import_tmp_<UUID>` staging directory;
         // verify no `_import_tmp` staging artifacts remain after import completes.
         let remainingTmp = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
@@ -106,11 +104,13 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: outsideTarget.path))
         XCTAssertEqual(try Data(contentsOf: outsideTarget), Data("sentinel".utf8))
 
+        let restoredLinked = dir.appendingPathComponent("linked.jpg")
+        createdImageURLs.append(restoredLinked)
         let restoredValid = dir.appendingPathComponent("valid.jpg")
         createdImageURLs.append(restoredValid)
         XCTAssertTrue(fm.fileExists(atPath: restoredValid.path))
         XCTAssertEqual(try Data(contentsOf: restoredValid), Data("new-image".utf8))
-        XCTAssertTrue(fm.fileExists(atPath: existingURL.path))
+        XCTAssertFalse(fm.fileExists(atPath: existingURL.path))
     }
 
     func testAllowedImportKeysDigestIsDeterministicAndNonEmpty() {

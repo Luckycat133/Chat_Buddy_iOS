@@ -79,6 +79,7 @@ public final class CloudAppState: ObservableObject {
     /// (isolated deinit + release from an async frame = double free).
     nonisolated deinit {}
 
+    @MainActor
     public convenience init(
         environment: AppEnvironment = .resolve(),
         container: ModelContainer? = nil,
