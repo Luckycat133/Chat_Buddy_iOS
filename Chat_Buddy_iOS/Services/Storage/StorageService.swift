@@ -26,6 +26,7 @@ nonisolated final class StorageService {
         case keyNotAllowed(String)
         case payloadTooLarge(key: String, size: Int, max: Int)
         case totalPayloadTooLarge(size: Int, max: Int)
+        case persistenceVerificationFailed(key: String)
 
         var errorDescription: String? {
             switch self {
@@ -35,6 +36,8 @@ nonisolated final class StorageService {
                 return "Import payload for key \(key) is too large (\(size) bytes, max \(max))."
             case .totalPayloadTooLarge(let size, let max):
                 return "Import payload is too large (\(size) bytes, max \(max))."
+            case .persistenceVerificationFailed(let key):
+                return "Failed to verify persisted import data for key: \(key)"
             }
         }
     }
@@ -113,17 +116,20 @@ nonisolated final class StorageService {
     /// coalescing/cancelling prior in-flight writes for the same key.
     func setAsync<T: Codable>(_ key: String, value: T) {
         let fullKey = prefixedKey(key)
-        let task = Task.detached(priority: .utility) {
+        let defaultsBox = UnsafeSendableBox(defaults)
+        let task = Task.detached(priority: .utility) { [weak self] in
+            defer {
+                self?.removePendingAsyncTask(forKey: fullKey)
+            }
             await withTaskCancellationHandler {
                 do {
                     let data = try Self.encoder.encode(value)
                     try Task.checkCancellation()
                     let keyName = fullKey
                     let payload = data
-                    let targetDefaults = self.defaults
+                    let box = defaultsBox
                     await MainActor.run {
-                        nonisolated(unsafe) let defaultsRef = targetDefaults
-                        defaultsRef.set(payload, forKey: keyName)
+                        box.value.set(payload, forKey: keyName)
                     }
                 } catch is CancellationError {
                     Self.logger.debug("setAsync cancelled for key \"\(key)\"")
@@ -228,20 +234,41 @@ nonisolated final class StorageService {
         // Verify persistence round-trip for every written key; roll back on mismatch.
         for fullKey in writtenKeys {
             if defaults.data(forKey: fullKey) == nil {
+                var rollbackFailures: [String] = []
                 for entry in previousSnapshot {
                     if let prev = entry.previousData {
                         defaults.set(prev, forKey: entry.fullKey)
+                        if defaults.data(forKey: entry.fullKey) == nil {
+                            rollbackFailures.append(entry.fullKey)
+                        }
                     } else {
                         defaults.removeObject(forKey: entry.fullKey)
+                        if defaults.data(forKey: entry.fullKey) != nil {
+                            rollbackFailures.append(entry.fullKey)
+                        }
                     }
                 }
-                throw ImportValidationError.keyNotAllowed(fullKey)
+                if !rollbackFailures.isEmpty {
+                    Self.logger.error("Rollback verification failed for keys: \(rollbackFailures.joined(separator: ", "), privacy: .public)")
+                }
+                throw ImportValidationError.persistenceVerificationFailed(key: fullKey)
             }
         }
         return data.count
     }
 
+    private func removePendingAsyncTask(forKey key: String) {
+        asyncTasksLock.withLock {
+            _ = pendingAsyncTasks.removeValue(forKey: key)
+        }
+    }
+
     private func prefixedKey(_ key: String) -> String {
         key.hasPrefix(prefix) ? key : "\(prefix)\(key)"
     }
+}
+
+private struct UnsafeSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+    init(_ value: Value) { self.value = value }
 }

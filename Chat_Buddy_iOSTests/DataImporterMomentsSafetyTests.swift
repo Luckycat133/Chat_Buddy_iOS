@@ -110,7 +110,7 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: existingURL.path))
     }
 
-    func testAIPipelineDigestIsDeterministicAndNonEmpty() {
+    func testAllowedImportKeysDigestIsDeterministicAndNonEmpty() {
         let allowed = StorageService.allowedImportKeys
         XCTAssertFalse(allowed.isEmpty)
         XCTAssertTrue(allowed.contains("moments"))
