@@ -139,11 +139,7 @@ struct MomentCardView: View {
                     image = cached
                     return
                 }
-                let targetURL = url
-                let maxDimension = maxPixelSize
-                let loaded: UIImage? = await Task.detached(priority: .utility) {
-                    MomentCardView.loadDownsampledImage(at: targetURL, maxPixelSize: maxDimension)
-                }.value
+                let loaded: UIImage? = await MomentCardView.loadDownsampledImageCoalesced(at: url, maxPixelSize: maxPixelSize)
                 guard !Task.isCancelled else { return }
                 if let loaded {
                     let cost = loaded.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
@@ -160,6 +156,46 @@ struct MomentCardView: View {
         cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
+
+    private static let decodeCoordinator = DecodeCoordinator()
+
+    private actor DecodeCoordinator {
+        private var inFlightTasks: [String: Task<UIImage?, Never>] = [:]
+        private var inFlightWaiters: [String: Int] = [:]
+
+        func loadDownsampledImageCoalesced(at url: URL, maxPixelSize: CGFloat) async -> UIImage? {
+            let key = "\(url.absoluteString)#\(Int(maxPixelSize))"
+            let task: Task<UIImage?, Never>
+            if let existing = inFlightTasks[key] {
+                task = existing
+            } else {
+                let targetURL = url
+                let maxDimension = maxPixelSize
+                let created = Task.detached(priority: .utility) {
+                    MomentCardView.loadDownsampledImage(at: targetURL, maxPixelSize: maxDimension)
+                }
+                inFlightTasks[key] = created
+                task = created
+            }
+            inFlightWaiters[key, default: 0] += 1
+            defer {
+                let remaining = (inFlightWaiters[key] ?? 1) - 1
+                if remaining <= 0 {
+                    inFlightWaiters.removeValue(forKey: key)
+                    if inFlightTasks[key] == task {
+                        inFlightTasks.removeValue(forKey: key)
+                    }
+                } else {
+                    inFlightWaiters[key] = remaining
+                }
+            }
+            return await task.value
+        }
+    }
+
+    private static func loadDownsampledImageCoalesced(at url: URL, maxPixelSize: CGFloat) async -> UIImage? {
+        await decodeCoordinator.loadDownsampledImageCoalesced(at: url, maxPixelSize: maxPixelSize)
+    }
 
     private nonisolated static func loadDownsampledImage(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
         guard url.isFileURL else { return nil }

@@ -152,10 +152,22 @@ enum KeychainService {
                 if let authContext = context {
                     rollbackQuery[kSecUseAuthenticationContext] = authContext
                 }
-        let rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
+                var rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
                 if rollbackStatus != errSecSuccess && existingAccessControl != nil {
-                    logger.error("SecAccessControl restore failed for key \(key, privacy: .public) (status=\(rollbackStatus, privacy: .public)); refusing biometric downgrade rollback")
-                    throw KeychainError.rollbackFailed(addStatus: addStatus, rollbackStatus: rollbackStatus)
+                    var fallbackQuery = query
+                    fallbackQuery[kSecValueData] = readableExistingData
+                    fallbackQuery[kSecAttrAccessible] = existingAccessible ?? accessible
+                    if let authContext = context {
+                        fallbackQuery[kSecUseAuthenticationContext] = authContext
+                    }
+                    let fallbackStatus = SecItemAdd(fallbackQuery as CFDictionary, nil)
+                    if fallbackStatus == errSecSuccess {
+                        logger.warning("SecAccessControl restore failed for key \(key, privacy: .public) (status=\(rollbackStatus, privacy: .public)); preserved existing credential with accessible fallback")
+                        rollbackStatus = errSecSuccess
+                    } else {
+                        logger.error("SecAccessControl restore failed for key \(key, privacy: .public) (status=\(rollbackStatus, privacy: .public)) and fallback failed (status=\(fallbackStatus, privacy: .public))")
+                        rollbackStatus = fallbackStatus
+                    }
                 }
                 if rollbackStatus != errSecSuccess {
                     logger.error("Failed to rollback item for key \(key, privacy: .public): originalUpdateStatus=\(updateStatus), addStatus=\(addStatus), rollbackStatus=\(rollbackStatus)")

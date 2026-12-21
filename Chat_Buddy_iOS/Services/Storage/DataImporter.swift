@@ -223,9 +223,15 @@ struct DataImporter {
                 }
             }
             if !rollbackErrors.isEmpty {
+                for store in stores {
+                    store.reloadFromStorage()
+                }
                 throw DataImportError(
                     message: "Import failed (\(error.localizedDescription)); rollback also encountered errors: \(rollbackErrors.joined(separator: "; "))."
                 )
+            }
+            for store in stores {
+                store.reloadFromStorage()
             }
             throw error
         }

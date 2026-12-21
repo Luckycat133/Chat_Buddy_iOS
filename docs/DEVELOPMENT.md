@@ -192,7 +192,7 @@ open Chat_Buddy_iOS.xcodeproj
 
 ### 终端构建与测试
 
-在仓库根目录执行[模拟器命令](#simulator-commands)，将 `SIMULATOR_UDID` 替换为已安装模拟器的 ID。最后一条命令执行测试，限定 CI 单元测试目标时按同节说明追加参数。
+在仓库根目录执行终端构建与测试命令（参见 [模拟器命令](#simulator-commands) 章节），将 `SIMULATOR_UDID` 替换为已安装模拟器的 ID。最后一条命令执行测试，限定 CI 单元测试目标时按同节说明追加参数。
 
 ### 云端配置
 

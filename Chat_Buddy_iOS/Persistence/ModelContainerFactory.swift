@@ -77,11 +77,19 @@ public enum ModelContainerFactory {
             }
             existing[row.id] = row
         }
+        var skippedConflicts = 0
+        var insertedCount = 0
         for row in pending {
             if let saved = existing[row.id] {
                 guard saved.idempotencyKey == row.idempotencyKey, saved.method == row.method,
                       saved.path == row.path, saved.bodyData == row.bodyData
-                else { throw CocoaError(.fileWriteFileExists) }
+                else {
+                    skippedConflicts += 1
+                    Logger.app(category: "ModelContainerFactory").warning(
+                        "Skipping conflicting legacy outbox row id=\(row.id, privacy: .public) for account=\(accountId, privacy: .public)"
+                    )
+                    continue
+                }
                 continue
             }
             target.insert(OutboxMutation(
@@ -89,14 +97,24 @@ public enum ModelContainerFactory {
                 method: row.method, path: row.path, bodyData: row.bodyData, state: row.state,
                 attempts: row.attempts, lastError: row.lastError, createdAt: row.createdAt, updatedAt: row.updatedAt,
             ))
+            existing[row.id] = row
+            insertedCount += 1
         }
-        try target.save()
-        for row in pending { source.delete(row) }
-        do {
-            try source.save()
-        } catch {
+        if insertedCount > 0 || skippedConflicts > 0 {
+            try target.save()
+        }
+        if skippedConflicts == 0 {
+            for row in pending { source.delete(row) }
+            do {
+                try source.save()
+            } catch {
+                Logger.app(category: "ModelContainerFactory").warning(
+                    "Legacy outbox source cleanup failed after destination save: \(error.localizedDescription)"
+                )
+            }
+        } else {
             Logger.app(category: "ModelContainerFactory").warning(
-                "Legacy outbox source cleanup failed after destination save: \(error.localizedDescription)"
+                "Preserving legacy outbox source due to \(skippedConflicts) conflicting row(s) for account=\(accountId, privacy: .public)"
             )
         }
     }
