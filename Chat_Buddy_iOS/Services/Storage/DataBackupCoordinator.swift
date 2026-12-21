@@ -43,6 +43,14 @@ import Foundation
         )
     }
 
+    /// Async export path that drains in-flight `StorageService` writes before encoding.
+    func exportDataAsync(includeSensitiveData: Bool) async throws -> Data {
+        try await DataExporter.exportToDataAsync(
+            configStore: configStore,
+            includeSensitiveData: includeSensitiveData
+        )
+    }
+
     private static let preferencesEncoder = JSONEncoder()
 
     func exportPortablePreferences() throws -> Data {

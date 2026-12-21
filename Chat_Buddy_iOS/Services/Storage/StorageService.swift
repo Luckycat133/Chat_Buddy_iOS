@@ -230,6 +230,17 @@ nonisolated final class StorageService {
 
     func exportAll() -> [String: Data] {
         drainPendingAsyncWrites()
+        return exportAllSnapshot()
+    }
+
+    /// Async export path that awaits in-flight `setAsync` writes before taking
+    /// the `UserDefaults` snapshot so main-thread callers do not drop pending writes.
+    func exportAllAsync(timeoutNanoseconds: UInt64 = 5_000_000_000) async -> [String: Data] {
+        await drainPendingAsyncWritesAsync(timeoutNanoseconds: timeoutNanoseconds)
+        return exportAllSnapshot()
+    }
+
+    private func exportAllSnapshot() -> [String: Data] {
         var result: [String: Data] = [:]
         let allKeys = defaults.dictionaryRepresentation().keys
         for key in allKeys where key.hasPrefix(prefix) {
@@ -239,6 +250,29 @@ nonisolated final class StorageService {
             }
         }
         return result
+    }
+
+    private func drainPendingAsyncWritesAsync(timeoutNanoseconds: UInt64) async {
+        let initialPending = asyncTasksLock.withLock { Array(pendingAsyncTasks.values) }
+        guard !initialPending.isEmpty else { return }
+
+        let waitTask = Task {
+            for entry in initialPending {
+                _ = await entry.task.result
+            }
+        }
+        let timeoutTask = Task {
+            try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+            waitTask.cancel()
+        }
+        _ = await waitTask.result
+        timeoutTask.cancel()
+
+        let remainingCount = asyncTasksLock.withLock { pendingAsyncTasks.count }
+        if remainingCount > 0 {
+            Self.logger.warning("exportAllAsync timed out waiting for \(remainingCount) pending async write(s); exporting current persisted state")
+            cancelAllPendingAsyncTasks()
+        }
     }
 
     private func drainPendingAsyncWrites() {

@@ -142,9 +142,12 @@ extension CloudAppState {
                 urlSession: urlSession,
             )
             stage = .unauthenticated
-            if !cleared {
-                errorMessage = skippedCacheEraseDueToGeneration ? "cloud_account_cache_erase_skipped" : "cloud_account_cleanup_failed"
-                logger.warning("endSession completed with incomplete cleanup (eraseCache=\(eraseCache), skippedCacheEraseDueToGeneration=\(skippedCacheEraseDueToGeneration))")
+            if skippedCacheEraseDueToGeneration {
+                errorMessage = "cloud_account_cache_erase_skipped"
+                logger.warning("endSession skipped cache erase due to stale session generation (cleared=\(cleared))")
+            } else if !cleared {
+                errorMessage = "cloud_account_cleanup_failed"
+                logger.warning("endSession completed with incomplete cleanup (eraseCache=\(eraseCache))")
             }
         } else if previousGeneration != sessionGeneration {
             logger.notice("skipped stale endSession scope/stage reset after session transition")

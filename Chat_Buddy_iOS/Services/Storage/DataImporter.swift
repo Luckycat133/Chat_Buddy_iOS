@@ -349,19 +349,23 @@ struct DataImporter {
         }
 
         var stagedTempFiles: [String: URL] = [:]
+        var rejectedEntries: [String] = []
         var count = 0
         var hasWriteOrMoveFailure = false
         for (filename, data) in images {
             let safeName = URL(fileURLWithPath: filename).lastPathComponent
             guard !safeName.isEmpty, safeName != ".", safeName != ".." else {
+                rejectedEntries.append("\(filename): invalid filename")
                 continue
             }
             if filename.contains("/") || filename.contains("\\") || filename == "." || filename == ".." {
+                rejectedEntries.append("\(filename): path traversal rejected")
                 continue
             }
             let dest = directory.appendingPathComponent(safeName)
             if let destValues = try? dest.resourceValues(forKeys: [.isSymbolicLinkKey]),
                destValues.isSymbolicLink == true {
+                rejectedEntries.append("\(safeName): destination is symlink")
                 continue
             }
             let target = tempDir.appendingPathComponent(safeName)
@@ -374,6 +378,7 @@ struct DataImporter {
                 isSymlink = true
             }
             if isSymlink {
+                rejectedEntries.append("\(safeName): staging target is symlink")
                 continue
             }
             do {
@@ -384,6 +389,11 @@ struct DataImporter {
                 logger.error("Failed to stage Moments image \(safeName): \(error.localizedDescription)")
                 hasWriteOrMoveFailure = true
             }
+        }
+        if !rejectedEntries.isEmpty {
+            let summary = rejectedEntries.sorted().joined(separator: "; ")
+            logger.warning("Rejected Moments backup entries: \(summary, privacy: .public)")
+            throw DataImportError(message: "Rejected invalid or symlinked Moments backup entries: \(summary)")
         }
 
         var existingBackupEntries: [String: URL] = [:]

@@ -19,6 +19,27 @@ struct DataExporter {
     private static let excludedStorageKeys: Set<String> = ["apiConfig", "apiProfiles"]
 
     static func exportAll(configStore: APIConfigStore, includeSensitiveData: Bool = false) -> AppBackup {
+        buildBackup(
+            configStore: configStore,
+            includeSensitiveData: includeSensitiveData,
+            storageData: StorageService.shared.exportAll().filter { !excludedStorageKeys.contains($0.key) }
+        )
+    }
+
+    static func exportAllAsync(configStore: APIConfigStore, includeSensitiveData: Bool = false) async -> AppBackup {
+        let exported = await StorageService.shared.exportAllAsync()
+        return buildBackup(
+            configStore: configStore,
+            includeSensitiveData: includeSensitiveData,
+            storageData: exported.filter { !excludedStorageKeys.contains($0.key) }
+        )
+    }
+
+    private static func buildBackup(
+        configStore: APIConfigStore,
+        includeSensitiveData: Bool,
+        storageData: [String: Data]
+    ) -> AppBackup {
         var sanitizedConfig: APIConfig?
         var sanitizedProfiles: [APIProfile]?
 
@@ -33,7 +54,7 @@ struct DataExporter {
         return AppBackup(
             version: AppConstants.appVersion,
             exportDate: Date(),
-            storageData: StorageService.shared.exportAll().filter { !excludedStorageKeys.contains($0.key) },
+            storageData: storageData,
             momentsImages: exportMomentsImages(),
             apiConfig: sanitizedConfig,
             apiProfiles: sanitizedProfiles,
@@ -43,6 +64,11 @@ struct DataExporter {
 
     static func exportToData(configStore: APIConfigStore, includeSensitiveData: Bool = false) throws -> Data {
         let backup = exportAll(configStore: configStore, includeSensitiveData: includeSensitiveData)
+        return try JSONEncoder.iso8601Sorted.encode(backup)
+    }
+
+    static func exportToDataAsync(configStore: APIConfigStore, includeSensitiveData: Bool = false) async throws -> Data {
+        let backup = await exportAllAsync(configStore: configStore, includeSensitiveData: includeSensitiveData)
         return try JSONEncoder.iso8601Sorted.encode(backup)
     }
 
