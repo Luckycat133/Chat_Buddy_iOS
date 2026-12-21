@@ -15,13 +15,12 @@
 - 在同步与生命周期切换期间保留当前导航/路由状态，不重置用户上下文。
 - 在断开连接/销毁及连接轮次变更时取消进行中的重连任务，防止过期连接重新调度重连。
 - 限制 `HTTPClient` 错误响应体的读取上限，防止超长错误载荷导致内存无界增长。
-- 在 `errSecParam` / `errSecInvalidItemRef` 回退替换时保留 Keychain 访问属性、记录读取失败并在无法读取旧项时中止删除，失败时回滚。
-- 导入 Moments 图片前先在临时备份目录暂存现有图片，导入失败时回滚。
-- 按 UUID 隔离 Moments 导入暂存目录，遇到不安全条目时保留现有图片且跳过替换。
-- 在 `ModelContainerFactory.migrateLegacyOutbox` 中去重 `OutboxMutation` 行并安全跳过无法打开的旧库。
+- 在 `errSecParam` / `errSecInvalidItemRef` 回退替换时保留 Keychain 访问属性、记录读取失败并在无法读取旧项时中止删除，失败时回滚并拒绝降级生物识别属性。
+- 导入 Moments 图片前按 UUID 在临时备份目录暂存现有图片，遇到不安全或畸形文件名时跳过替换，导入失败时回滚。
+- 在 `ModelContainerFactory.migrateLegacyOutbox` 中去重 `OutboxMutation` 行（保留冲突检查）并安全跳过无法打开的旧库。
 - 通过 `AsyncMomentPhotoView` 与 `CGImageSource` 在后台降采样加载 Moments 图片，并按尺寸隔离缓存键。
 - 拆分大型视图、入口与 SSE 客户端至 `+Extension.swift` 文件，并同步 `Localizable.xcstrings` 本地化条目。
-- 守护 `CloudAppState.establishSession` 与 `endSession` 会话代数跃迁，区分跳过缓存擦除与清理失败，并拒绝降级生物识别属性的 Keychain 回滚。
+- 守护 `CloudAppState.establishSession` 与 `endSession` 会话代数跃迁，并区分跳过缓存擦除与清理失败。
 
 ## [0.11.9] - 2026-12-02
 
