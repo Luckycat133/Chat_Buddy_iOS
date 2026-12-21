@@ -567,7 +567,7 @@ Performed a full implementation audit across all completed phases. The following
 - `String+Interpolation.swift` — `String.interpolating(_:)` extension
 
 #### T02 — Core Architecture & API Layer
-- `APIConfig` — Codable model: `baseURL`, `apiKey`, `model`, `temperature`, `timeout`, `maxRetries`
+- `APIConfig` — Codable model (`baseURL`, `model`, `temperature`, `timeout`, `maxRetries`; `apiKey` is managed via Keychain rather than serialized in `CodingKeys`)
 - `APIClient` — `actor` with URLSession async/await, exponential backoff retry (429 + 5xx)
 - `AIClient.shared` — singleton for OpenAI-compatible `/chat/completions`
 - `APIConfigStore` — `@Observable` store with profile CRUD, persisted to UserDefaults

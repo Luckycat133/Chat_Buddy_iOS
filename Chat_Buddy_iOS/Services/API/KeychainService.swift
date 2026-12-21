@@ -76,7 +76,6 @@ enum KeychainService {
         addQuery[kSecValueData] = data
         addQuery[kSecAttrAccessible] = accessible
 
-        var biometricAccessControl: SecAccessControl?
         var existingAccessControl: SecAccessControl?
         var existingAccessible: CFString?
         if requireBiometric {
@@ -91,7 +90,6 @@ enum KeychainService {
                 throw KeychainError.accessControlCreationFailed
             }
 
-            biometricAccessControl = accessControl
             attributesToUpdate[kSecAttrAccessControl] = accessControl
             addQuery[kSecAttrAccessControl] = accessControl
         }
@@ -154,7 +152,7 @@ enum KeychainService {
                 if let authContext = context {
                     rollbackQuery[kSecUseAuthenticationContext] = authContext
                 }
-                var rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
+        let rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
                 if rollbackStatus != errSecSuccess && existingAccessControl != nil {
                     logger.error("SecAccessControl restore failed for key \(key, privacy: .public) (status=\(rollbackStatus, privacy: .public)); refusing biometric downgrade rollback")
                     throw KeychainError.rollbackFailed(addStatus: addStatus, rollbackStatus: rollbackStatus)

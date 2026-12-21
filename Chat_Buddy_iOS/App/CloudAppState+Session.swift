@@ -119,16 +119,18 @@ extension CloudAppState {
         if enablePush { await push.unregister() }
         var cleared = await auth.clear()
         var skippedCacheEraseDueToGeneration = false
-        if eraseCache && sessionGeneration == expectedGeneration {
-            do {
-                try previous.container.erase()
-            } catch {
-                cleared = false
-                logger.error("account cache erase failed")
+        if eraseCache {
+            if sessionGeneration == expectedGeneration {
+                do {
+                    try previous.container.erase()
+                } catch {
+                    cleared = false
+                    logger.error("account cache erase failed")
+                }
+            } else {
+                skippedCacheEraseDueToGeneration = true
+                logger.warning("skipped account cache erase due to stale session generation")
             }
-        } else if eraseCache {
-            skippedCacheEraseDueToGeneration = true
-            logger.warning("skipped account cache erase due to stale session generation")
         }
         if sessionGeneration == expectedGeneration {
             scope = CloudAccountScope(
