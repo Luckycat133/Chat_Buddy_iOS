@@ -92,7 +92,13 @@ public enum ModelContainerFactory {
         }
         try target.save()
         for row in pending { source.delete(row) }
-        try source.save()
+        do {
+            try source.save()
+        } catch {
+            Logger.app(category: "ModelContainerFactory").warning(
+                "Legacy outbox source cleanup failed after destination save: \(error.localizedDescription)"
+            )
+        }
     }
 
     static func makeDeviceSettings() throws -> ModelContainer {

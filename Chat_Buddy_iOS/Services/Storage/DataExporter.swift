@@ -78,7 +78,22 @@ struct DataExporter {
         }
 
         var result: [String: Data] = [:]
-        for url in urls where !url.hasDirectoryPath {
+        let resourceKeys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        for url in urls {
+            let values: URLResourceValues
+            do {
+                values = try url.resourceValues(forKeys: resourceKeys)
+            } catch {
+                logger.warning("Skipping moments entry \(url.lastPathComponent): could not read resource values (\(error.localizedDescription))")
+                continue
+            }
+            if values.isSymbolicLink == true {
+                logger.warning("Skipping moments symlink entry \(url.lastPathComponent)")
+                continue
+            }
+            guard values.isRegularFile == true else {
+                continue
+            }
             do {
                 let data = try Data(contentsOf: url, options: .mappedIfSafe)
                 result[url.lastPathComponent] = data

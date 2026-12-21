@@ -103,11 +103,20 @@ struct DataImporter {
             if let config = backup.apiConfig {
                 previousApiConfig = configStore.activeConfig
                 configStore.activeConfig = config
-                // Sync Keychain state for active API key (including clearing when empty).
-                if !config.apiKey.isEmpty {
-                    try KeychainService.set(APIConfigStore.activeKeyKey, value: config.apiKey)
-                } else {
-                    try KeychainService.delete(APIConfigStore.activeKeyKey)
+                // Sync Keychain state for active API key (including clearing when empty),
+                // restoring configStore.activeConfig if Keychain sync fails.
+                do {
+                    if !config.apiKey.isEmpty {
+                        try KeychainService.set(APIConfigStore.activeKeyKey, value: config.apiKey)
+                    } else {
+                        try KeychainService.delete(APIConfigStore.activeKeyKey)
+                    }
+                } catch {
+                    if let previousApiConfig {
+                        configStore.activeConfig = previousApiConfig
+                    }
+                    previousApiConfig = nil
+                    throw error
                 }
                 count += 1
             }

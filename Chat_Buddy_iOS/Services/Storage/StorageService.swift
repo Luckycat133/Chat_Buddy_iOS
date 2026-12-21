@@ -229,36 +229,7 @@ nonisolated final class StorageService {
     }
 
     func exportAll() -> [String: Data] {
-        let pendingTasks = asyncTasksLock.withLock { Array(pendingAsyncTasks.values) }
-        if !pendingTasks.isEmpty {
-            if Thread.isMainThread {
-                // Avoid DispatchGroup.wait on MainActor because setAsync commits via await MainActor.run.
-                Self.logger.debug("exportAll called on main thread with \(pendingTasks.count) pending async write(s); draining via run loop to preserve pending exports")
-                let deadline = Date().addingTimeInterval(2)
-                while Date() < deadline {
-                    let remaining = asyncTasksLock.withLock { !pendingAsyncTasks.isEmpty }
-                    if !remaining { break }
-                    RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
-                }
-                if asyncTasksLock.withLock({ !pendingAsyncTasks.isEmpty }) {
-                    Self.logger.warning("exportAll timed out draining \(pendingTasks.count) pending async write(s) on main thread; cancelling remaining stale tasks")
-                    cancelAllPendingAsyncTasks()
-                }
-            } else {
-                let group = DispatchGroup()
-                for entry in pendingTasks {
-                    group.enter()
-                    Task {
-                        _ = await entry.task.result
-                        group.leave()
-                    }
-                }
-                let waitResult = group.wait(timeout: .now() + 5)
-                if waitResult == .timedOut {
-                    Self.logger.warning("exportAll timed out waiting for \(pendingTasks.count) pending async write(s); exporting current persisted state")
-                }
-            }
-        }
+        drainPendingAsyncWrites()
         var result: [String: Data] = [:]
         let allKeys = defaults.dictionaryRepresentation().keys
         for key in allKeys where key.hasPrefix(prefix) {
@@ -268,6 +239,41 @@ nonisolated final class StorageService {
             }
         }
         return result
+    }
+
+    private func drainPendingAsyncWrites() {
+        let initialPending = asyncTasksLock.withLock { Array(pendingAsyncTasks.values) }
+        guard !initialPending.isEmpty else { return }
+
+        if Thread.isMainThread {
+            // Avoid DispatchGroup.wait on MainActor because setAsync commits via await MainActor.run.
+            Self.logger.debug("exportAll called on main thread with \(initialPending.count) pending async write(s); draining via run loop to preserve pending exports")
+            let deadline = Date().addingTimeInterval(2)
+            while Date() < deadline {
+                let remaining = asyncTasksLock.withLock { !pendingAsyncTasks.isEmpty }
+                if !remaining { break }
+                RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+            }
+            let timedOutCount = asyncTasksLock.withLock { pendingAsyncTasks.count }
+            if timedOutCount > 0 {
+                Self.logger.warning("exportAll timed out draining \(timedOutCount) pending async write(s) on main thread; cancelling remaining stale tasks")
+                cancelAllPendingAsyncTasks()
+            }
+        } else {
+            let group = DispatchGroup()
+            for entry in initialPending {
+                group.enter()
+                Task {
+                    _ = await entry.task.result
+                    group.leave()
+                }
+            }
+            let waitResult = group.wait(timeout: .now() + 5)
+            if waitResult == .timedOut {
+                let remainingCount = asyncTasksLock.withLock { pendingAsyncTasks.count }
+                Self.logger.warning("exportAll timed out waiting for \(remainingCount) pending async write(s); exporting current persisted state")
+            }
+        }
     }
 
     func importAll(_ data: [String: Data]) -> Int {

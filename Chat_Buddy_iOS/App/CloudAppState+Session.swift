@@ -110,6 +110,7 @@ extension CloudAppState {
         changingSession = true
         defer { changingSession = false }
         let previous = scope
+        let previousGeneration = sessionGeneration
         stage = .loading
         clearAccountPresentation()
         let expectedGeneration = sessionGeneration
@@ -121,16 +122,7 @@ extension CloudAppState {
         previous.lifetime.end()
         if enablePush { await push.unregister() }
         var cleared = await auth.clear()
-        if sessionGeneration == expectedGeneration {
-            scope = CloudAccountScope(
-                accountId: nil,
-                container: unauthenticatedContainer,
-                environment: environment,
-                auth: auth,
-                urlSession: urlSession,
-            )
-        }
-        if eraseCache {
+        if eraseCache && sessionGeneration == expectedGeneration {
             do {
                 try previous.container.erase()
             } catch {
@@ -139,8 +131,17 @@ extension CloudAppState {
             }
         }
         if sessionGeneration == expectedGeneration {
+            scope = CloudAccountScope(
+                accountId: nil,
+                container: unauthenticatedContainer,
+                environment: environment,
+                auth: auth,
+                urlSession: urlSession,
+            )
             stage = .unauthenticated
             if !cleared { errorMessage = "cloud_account_cleanup_failed" }
+        } else if previousGeneration != sessionGeneration {
+            logger.notice("skipped stale endSession scope/stage reset after session transition")
         }
         return cleared
     }
