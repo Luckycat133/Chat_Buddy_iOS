@@ -109,10 +109,9 @@ extension CloudAppState {
         changingSession = true
         defer { changingSession = false }
         let previous = scope
-        let previousGeneration = sessionGeneration
+        let expectedGeneration = sessionGeneration
         stage = .loading
         clearAccountPresentation()
-        let expectedGeneration = sessionGeneration
         accountDeletion = .idle
         await previous.realtime.disconnect()
         await previous.stop()
@@ -147,7 +146,7 @@ extension CloudAppState {
                 errorMessage = "cloud_account_cleanup_failed"
                 logger.warning("endSession completed with incomplete cleanup (eraseCache=\(eraseCache))")
             }
-        } else if previousGeneration != sessionGeneration {
+        } else {
             logger.notice("skipped stale endSession scope/stage reset after session transition")
         }
         return cleared && !skippedCacheEraseDueToGeneration

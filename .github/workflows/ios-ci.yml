@@ -9,6 +9,11 @@ on:
       - 'refactor/*'
       - 'docs/*'
       - 'dev/*'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'llms.txt'
+      - 'llms-full.txt'
 
 permissions:
   contents: read

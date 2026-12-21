@@ -25,16 +25,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [0.11.9] - 2026-12-02
 
+### Fixed
 - Share JSON payload encoding across realtime, sync and requests to preserve nested values without a runtime crash or double encoding. Guard reconnect callbacks by connection generation; heartbeat failure reconnects with backoff and old sockets cannot close a replacement.
 
 ## [0.11.8] - 2026-12-02
 
+### Fixed
 - Keep reads of the realtime resume cursor under the same lock as writes, reject replay of the seeded cursor itself, and use constant-time circular eviction for the bounded recent-event set.
 
 ---
 
 ## [0.11.7] - 2026-11-28
 
+### Added
 - Preview rebuilding same-account server-retained private chats and reconcile restored author IDs and reply links from read-only server pages. Unsupported chats remain unchanged; a failed read or a newer tombstone is not cleared. Failed or interrupted readback can be retried after restarting, without re-submitting the confirmation.
 
 ---
