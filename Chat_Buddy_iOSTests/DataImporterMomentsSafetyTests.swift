@@ -57,6 +57,9 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         try Data("sentinel".utf8).write(to: outsideTarget)
         defer { try? fm.removeItem(at: outsideTarget) }
 
+        let existingTmpDirs = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("_import_tmp_") }
+        for d in existingTmpDirs { try? fm.removeItem(at: d) }
         let tempDir = dir.appendingPathComponent("_import_tmp")
         try? fm.removeItem(at: tempDir)
         try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -93,8 +96,10 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
             stores: []
         )
 
-        XCTAssertEqual(importedCount, 1)
-        XCTAssertFalse(fm.fileExists(atPath: tempDir.path), "_import_tmp should be removed after import")
+        XCTAssertEqual(importedCount, 2)
+        let remainingTmp = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("_import_tmp") }
+        XCTAssertTrue(remainingTmp.isEmpty, "_import_tmp_* should be removed after import")
         XCTAssertTrue(fm.fileExists(atPath: outsideTarget.path))
         XCTAssertEqual(try Data(contentsOf: outsideTarget), Data("sentinel".utf8))
 

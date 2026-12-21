@@ -91,8 +91,6 @@ enum KeychainService {
             biometricAccessControl = accessControl
             attributesToUpdate[kSecAttrAccessControl] = accessControl
             addQuery[kSecAttrAccessControl] = accessControl
-        } else {
-            attributesToUpdate[kSecAttrAccessControl] = kCFNull
         }
 
         if let authContext = context {
