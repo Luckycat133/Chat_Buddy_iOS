@@ -222,6 +222,12 @@ nonisolated final class StorageService {
         }
     }
 
+    func snapshotKeysMismatching(_ snapshot: [String: Data?]) -> [String] {
+        snapshot.compactMap { fullKey, expectedData in
+            defaults.data(forKey: fullKey) == expectedData ? nil : fullKey
+        }
+    }
+
     func exportAll() -> [String: Data] {
         let pendingTasks = asyncTasksLock.withLock { Array(pendingAsyncTasks.values) }
         if !pendingTasks.isEmpty {

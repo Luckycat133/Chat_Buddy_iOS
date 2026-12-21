@@ -177,6 +177,12 @@ struct DataImporter {
             }
             if let previousStorageSnapshot {
                 StorageService.shared.restoreSnapshot(previousStorageSnapshot)
+                let remainingMismatch = StorageService.shared.snapshotKeysMismatching(previousStorageSnapshot)
+                if !remainingMismatch.isEmpty {
+                    let msg = "Storage snapshot restore mismatch for keys: \(remainingMismatch.sorted().joined(separator: ", "))"
+                    logger.error("\(msg, privacy: .public)")
+                    rollbackErrors.append(msg)
+                }
             }
             if !previousMomentsBackupEntries.isEmpty {
                 do {
