@@ -246,19 +246,12 @@ nonisolated final class StorageService {
         guard !initialPending.isEmpty else { return }
 
         if Thread.isMainThread {
-            // Avoid DispatchGroup.wait on MainActor because setAsync commits via await MainActor.run.
-            Self.logger.debug("exportAll called on main thread with \(initialPending.count) pending async write(s); draining via run loop to preserve pending exports")
-            let deadline = Date().addingTimeInterval(2)
-            while Date() < deadline {
-                let remaining = asyncTasksLock.withLock { !pendingAsyncTasks.isEmpty }
-                if !remaining { break }
-                RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
-            }
-            let timedOutCount = asyncTasksLock.withLock { pendingAsyncTasks.count }
-            if timedOutCount > 0 {
-                Self.logger.warning("exportAll timed out draining \(timedOutCount) pending async write(s) on main thread; cancelling remaining stale tasks")
-                cancelAllPendingAsyncTasks()
-            }
+            // Do not pump RunLoop.current on the main thread during exportAll().
+            // Cancel in-flight tasks for keys being exported so stale writes cannot
+            // race with the snapshot, and export currently persisted state.
+            let remainingCount = asyncTasksLock.withLock { pendingAsyncTasks.count }
+            Self.logger.debug("exportAll called on main thread with \(remainingCount) pending async write(s); cancelling without blocking main run loop")
+            cancelAllPendingAsyncTasks()
         } else {
             let group = DispatchGroup()
             for entry in initialPending {

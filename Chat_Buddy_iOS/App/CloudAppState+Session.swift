@@ -129,6 +129,9 @@ extension CloudAppState {
                 cleared = false
                 logger.error("account cache erase failed")
             }
+        } else if eraseCache {
+            cleared = false
+            logger.warning("skipped account cache erase due to stale session generation")
         }
         if sessionGeneration == expectedGeneration {
             scope = CloudAccountScope(
