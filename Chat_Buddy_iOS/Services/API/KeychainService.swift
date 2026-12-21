@@ -120,7 +120,7 @@ enum KeychainService {
                 existingData = try copyExistingData(for: key, context: context)
             } catch {
                 logger.warning("Failed to read existing data before replacement for key \(key): \(error.localizedDescription)")
-                existingData = nil
+                throw KeychainError.itemUpdateFailed(updateStatus)
             }
             let existingAttrs = copyExistingAttributes(for: key, context: context)
             existingAccessControl = existingAttrs.accessControl

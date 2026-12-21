@@ -65,6 +65,7 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
         let preSymlink = tempDir.appendingPathComponent("linked.jpg")
         try fm.createSymbolicLink(at: preSymlink, withDestinationURL: outsideTarget)
+        defer { try? fm.removeItem(at: tempDir) }
 
         let backup = AppBackup(
             version: AppConstants.appVersion,
