@@ -52,7 +52,6 @@ extension CloudAppState {
                     await self?.onSessionRevoked(lifetime: lifetime)
                 },
             )
-            changingSession = false
             await runInitialSync()
         } catch {
             stage = .unauthenticated

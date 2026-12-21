@@ -179,6 +179,18 @@ struct DataImporter {
             }
             if let previousProfiles {
                 configStore.profiles = previousProfiles
+                let previousIDs = Set(previousProfiles.map(\.id))
+                if let importedProfiles = backup.apiProfiles {
+                    for importedProfile in importedProfiles where !previousIDs.contains(importedProfile.id) {
+                        do {
+                            try KeychainService.delete(APIConfigStore.profileKeyKey(importedProfile.id))
+                        } catch {
+                            let msg = "imported profile \(importedProfile.id) Keychain cleanup failed: \(error.localizedDescription)"
+                            logger.error("\(msg, privacy: .public)")
+                            rollbackErrors.append(msg)
+                        }
+                    }
+                }
                 for profile in previousProfiles {
                     do {
                         if !profile.config.apiKey.isEmpty {
