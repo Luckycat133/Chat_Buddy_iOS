@@ -195,6 +195,7 @@ nonisolated final class StorageService {
 
     func restoreSnapshot(_ snapshot: [String: Data?]) {
         for (fullKey, previousData) in snapshot {
+            cancelPendingAsyncTask(forKey: fullKey)
             if let previousData {
                 defaults.set(previousData, forKey: fullKey)
             } else {
