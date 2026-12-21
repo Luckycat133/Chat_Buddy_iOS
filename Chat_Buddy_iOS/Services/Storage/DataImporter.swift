@@ -1,4 +1,5 @@
 import Foundation
+import os.log
 
 enum ImportCompatibility {
     case fullyCompatible
@@ -22,6 +23,8 @@ protocol StoreReloading {
 
 struct DataImporter {
     static let minimumSupportedVersion = "0.1.0"
+
+    private static let logger = Logger.app(category: "DataImporter")
 
     private static let backupDecoder: JSONDecoder = {
         let decoder = JSONDecoder()
@@ -79,6 +82,7 @@ struct DataImporter {
             previousMomentsBackupEntries = restoreResult.backupEntries
         }
 
+        let importSucceeded: Bool
         do {
             if let config = backup.apiConfig {
                 previousApiConfig = configStore.activeConfig
@@ -136,17 +140,31 @@ struct DataImporter {
                     count += 1
                 }
             }
+            importSucceeded = true
         } catch {
+            var rollbackErrors: [String] = []
             if let previousApiConfig {
                 configStore.activeConfig = previousApiConfig
                 if !previousApiConfig.apiKey.isEmpty {
-                    try? KeychainService.set(APIConfigStore.activeKeyKey, value: previousApiConfig.apiKey)
+                    do {
+                        try KeychainService.set(APIConfigStore.activeKeyKey, value: previousApiConfig.apiKey)
+                    } catch {
+                        let msg = "active Keychain restore failed: \(error.localizedDescription)"
+                        logger.error("\(msg, privacy: .public)")
+                        rollbackErrors.append(msg)
+                    }
                 }
             }
             if let previousProfiles {
                 configStore.profiles = previousProfiles
                 for profile in previousProfiles where !profile.config.apiKey.isEmpty {
-                    try? KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
+                    do {
+                        try KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
+                    } catch {
+                        let msg = "profile \(profile.id) Keychain restore failed: \(error.localizedDescription)"
+                        logger.error("\(msg, privacy: .public)")
+                        rollbackErrors.append(msg)
+                    }
                 }
             }
             if let previousSettings {
@@ -161,12 +179,25 @@ struct DataImporter {
                 StorageService.shared.restoreSnapshot(previousStorageSnapshot)
             }
             if !previousMomentsBackupEntries.isEmpty {
-                restoreMomentsBackup(entries: previousMomentsBackupEntries, backupDir: previousMomentsBackupDir)
+                do {
+                    try restoreMomentsBackup(entries: previousMomentsBackupEntries, backupDir: previousMomentsBackupDir)
+                } catch {
+                    let msg = "Moments backup restore failed: \(error.localizedDescription)"
+                    logger.error("\(msg, privacy: .public)")
+                    rollbackErrors.append(msg)
+                }
+            }
+            if !rollbackErrors.isEmpty {
+                throw DataImportError(
+                    message: "Import failed (\(error.localizedDescription)); rollback also encountered errors: \(rollbackErrors.joined(separator: "; "))."
+                )
             }
             throw error
         }
 
-        cleanupMomentsBackup(dir: previousMomentsBackupDir)
+        if importSucceeded {
+            cleanupMomentsBackup(dir: previousMomentsBackupDir)
+        }
 
         for store in stores {
             store.reloadFromStorage()
@@ -231,8 +262,19 @@ struct DataImporter {
         let directory = MomentsStore.momentsDirectory()
 
         let tempDir = directory.appendingPathComponent("_import_tmp_\(UUID().uuidString)")
-        try? fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? fileManager.removeItem(at: tempDir) }
+        do {
+            try fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        } catch {
+            logger.error("Failed to create Moments temp dir: \(error.localizedDescription)")
+            throw DataImportError(message: "Failed to stage Moments images for import: \(error.localizedDescription)")
+        }
+        defer {
+            do {
+                try fileManager.removeItem(at: tempDir)
+            } catch {
+                logger.warning("Failed to remove Moments temp dir \(tempDir.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
 
         var stagedTempFiles: [String: URL] = [:]
         var count = 0
@@ -267,30 +309,60 @@ struct DataImporter {
                 stagedTempFiles[safeName] = target
                 count += 1
             } catch {
+                logger.error("Failed to stage Moments image \(safeName): \(error.localizedDescription)")
                 hasWriteOrMoveFailure = true
             }
         }
 
         var existingBackupEntries: [String: URL] = [:]
         var backupDir: URL? = nil
-        if !stagedTempFiles.isEmpty || images.isEmpty {
+        if !stagedTempFiles.isEmpty {
             if !hasWriteOrMoveFailure {
                 let stagedDir = tempDir.deletingLastPathComponent().appendingPathComponent("_import_prev_\(UUID().uuidString)", isDirectory: true)
-                try? fileManager.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+                do {
+                    try fileManager.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+                } catch {
+                    logger.error("Failed to create Moments backup dir: \(error.localizedDescription)")
+                    throw DataImportError(message: "Failed to back up existing Moments images: \(error.localizedDescription)")
+                }
                 backupDir = stagedDir
                 var stagedBackups: [String: URL] = [:]
-                let existing = (try? fileManager.contentsOfDirectory(
-                    at: directory,
-                    includingPropertiesForKeys: [.isSymbolicLinkKey],
-                    options: [.skipsHiddenFiles]
-                )) ?? []
+                let existing: [URL]
+                do {
+                    existing = try fileManager.contentsOfDirectory(
+                        at: directory,
+                        includingPropertiesForKeys: [.isSymbolicLinkKey],
+                        options: [.skipsHiddenFiles]
+                    )
+                } catch {
+                    logger.error("Failed to list existing Moments images: \(error.localizedDescription)")
+                    cleanupMomentsBackup(dir: stagedDir)
+                    throw DataImportError(message: "Failed to inspect existing Moments images: \(error.localizedDescription)")
+                }
+                var backupErrors: [String] = []
                 for file in existing where !file.hasDirectoryPath && !file.lastPathComponent.hasPrefix("_import_tmp") && !file.lastPathComponent.hasPrefix("_import_prev_") {
                     let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey])
                     if values?.isSymbolicLink == true { continue }
                     let backupURL = stagedDir.appendingPathComponent(file.lastPathComponent)
-                    if (try? fileManager.moveItem(at: file, to: backupURL)) != nil {
+                    do {
+                        try fileManager.moveItem(at: file, to: backupURL)
                         stagedBackups[file.lastPathComponent] = backupURL
+                    } catch {
+                        logger.error("Failed to back up Moments image \(file.lastPathComponent): \(error.localizedDescription)")
+                        backupErrors.append("\(file.lastPathComponent): \(error.localizedDescription)")
                     }
+                }
+                if !backupErrors.isEmpty {
+                    for (name, backupURL) in stagedBackups {
+                        let dest = directory.appendingPathComponent(name)
+                        do {
+                            try fileManager.moveItem(at: backupURL, to: dest)
+                        } catch {
+                            logger.error("Failed to revert Moments backup entry \(name): \(error.localizedDescription)")
+                        }
+                    }
+                    cleanupMomentsBackup(dir: stagedDir)
+                    throw DataImportError(message: "Failed to back up Moments images: \(backupErrors.joined(separator: "; "))")
                 }
                 existingBackupEntries = stagedBackups
 
@@ -305,16 +377,27 @@ struct DataImporter {
                         try fileManager.moveItem(at: tempFile, to: dest)
                         movedNames.insert(name)
                     } catch {
+                        logger.error("Failed to move Moments image \(name) into place: \(error.localizedDescription)")
                         moveFailed = true
                     }
                 }
 
                 if moveFailed {
                     for name in movedNames {
-                        try? fileManager.removeItem(at: directory.appendingPathComponent(name))
+                        do {
+                            try fileManager.removeItem(at: directory.appendingPathComponent(name))
+                        } catch {
+                            logger.error("Failed to clean up partially moved Moments image \(name): \(error.localizedDescription)")
+                        }
                     }
-                    restoreMomentsBackup(entries: existingBackupEntries, backupDir: backupDir)
-                    throw DataImportError(message: "Failed to restore Moments images atomically; rolled back previous images.")
+                    var rollbackNote = ""
+                    do {
+                        try restoreMomentsBackup(entries: existingBackupEntries, backupDir: backupDir)
+                    } catch {
+                        logger.error("Failed to restore Moments backup after move failure: \(error.localizedDescription)")
+                        rollbackNote = " Rollback also failed: \(error.localizedDescription)."
+                    }
+                    throw DataImportError(message: "Failed to restore Moments images atomically; rolled back previous images.\(rollbackNote)")
                 }
             } else {
                 throw DataImportError(message: "Failed to stage Moments images for import.")
@@ -324,23 +407,42 @@ struct DataImporter {
         return MomentsRestoreResult(count: count, backupDir: backupDir, backupEntries: existingBackupEntries)
     }
 
-    private static func restoreMomentsBackup(entries: [String: URL], backupDir: URL?) {
+    private static func restoreMomentsBackup(entries: [String: URL], backupDir: URL?) throws {
         let fileManager = FileManager.default
         let directory = MomentsStore.momentsDirectory()
+        var failures: [String] = []
         for (name, backupURL) in entries {
             let dest = directory.appendingPathComponent(name)
             if !fileManager.fileExists(atPath: dest.path) {
-                try? fileManager.moveItem(at: backupURL, to: dest)
+                do {
+                    try fileManager.moveItem(at: backupURL, to: dest)
+                } catch {
+                    logger.error("Failed to restore Moments backup \(name): \(error.localizedDescription)")
+                    failures.append("\(name): \(error.localizedDescription)")
+                }
             } else {
-                try? fileManager.removeItem(at: backupURL)
+                do {
+                    try fileManager.removeItem(at: dest)
+                    try fileManager.moveItem(at: backupURL, to: dest)
+                } catch {
+                    logger.error("Failed to replace conflicting Moments file during backup restore \(name): \(error.localizedDescription)")
+                    failures.append("\(name): \(error.localizedDescription)")
+                }
             }
         }
         cleanupMomentsBackup(dir: backupDir)
+        if !failures.isEmpty {
+            throw DataImportError(message: "Moments backup restore failed for: \(failures.joined(separator: "; "))")
+        }
     }
 
     private static func cleanupMomentsBackup(dir: URL?) {
         guard let dir else { return }
-        try? FileManager.default.removeItem(at: dir)
+        do {
+            try FileManager.default.removeItem(at: dir)
+        } catch {
+            logger.warning("Failed to clean up Moments backup directory \(dir.lastPathComponent): \(error.localizedDescription)")
+        }
     }
 
     private static func checkCompatibility(_ backup: AppBackup) -> ImportCompatibility {

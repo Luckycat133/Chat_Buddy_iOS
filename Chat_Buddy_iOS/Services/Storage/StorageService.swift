@@ -14,7 +14,7 @@ import os.log
 nonisolated final class StorageService {
     static let shared = StorageService()
 
-    private static let logger = Logger.app(category: "StorageService")
+    private static let logger = Logger(subsystem: "com.chatbuddy.ios", category: "StorageService")
 
     /// Reusable encoder/decoder templates — call `makeEncoder()` / `makeDecoder()`
     /// so each call gets an isolated instance (JSON coders are not thread-safe).
@@ -69,12 +69,14 @@ nonisolated final class StorageService {
 
     private struct PendingAsyncTask {
         let id: UUID
+        let generation: UInt64
         let task: Task<Void, Never>
     }
 
     private let defaults: UserDefaults
     private let prefix = "chat-buddy:"
     private let asyncTasksLock = NSLock()
+    private var asyncGeneration: UInt64 = 0
     private var pendingAsyncTasks: [String: PendingAsyncTask] = [:]
 
     init(defaults: UserDefaults = .standard) {
@@ -122,18 +124,34 @@ nonisolated final class StorageService {
         let fullKey = prefixedKey(key)
         let defaultsBox = UnsafeSendableBox(defaults)
         let taskID = UUID()
+        let generation = asyncTasksLock.withLock {
+            asyncGeneration &+= 1
+            return asyncGeneration
+        }
         let task = Task.detached(priority: .utility) { [weak self] in
             defer {
                 self?.removePendingAsyncTask(forKey: fullKey, id: taskID)
             }
             await withTaskCancellationHandler {
                 do {
+                    try Task.checkCancellation()
+                    guard let self, self.isAsyncGenerationCurrent(generation, forKey: fullKey, id: taskID) else {
+                        Self.logger.debug("setAsync skipped stale generation for key \"\(key)\"")
+                        return
+                    }
                     let data = try Self.makeEncoder().encode(value)
                     try Task.checkCancellation()
+                    guard self.isAsyncGenerationCurrent(generation, forKey: fullKey, id: taskID) else {
+                        Self.logger.debug("setAsync dropped stale write before commit for key \"\(key)\"")
+                        return
+                    }
                     let keyName = fullKey
                     let payload = data
                     let box = defaultsBox
                     await MainActor.run {
+                        guard self.isAsyncGenerationCurrent(generation, forKey: keyName, id: taskID) else {
+                            return
+                        }
                         box.value.set(payload, forKey: keyName)
                     }
                 } catch is CancellationError {
@@ -147,7 +165,7 @@ nonisolated final class StorageService {
         }
         asyncTasksLock.lock()
         let previous = pendingAsyncTasks[fullKey]
-        pendingAsyncTasks[fullKey] = PendingAsyncTask(id: taskID, task: task)
+        pendingAsyncTasks[fullKey] = PendingAsyncTask(id: taskID, generation: generation, task: task)
         asyncTasksLock.unlock()
         previous?.task.cancel()
     }
@@ -207,14 +225,18 @@ nonisolated final class StorageService {
     func exportAll() -> [String: Data] {
         let pendingTasks = asyncTasksLock.withLock { Array(pendingAsyncTasks.values) }
         if !pendingTasks.isEmpty {
-            let semaphore = DispatchSemaphore(value: 0)
-            Task {
-                for entry in pendingTasks {
+            let group = DispatchGroup()
+            for entry in pendingTasks {
+                group.enter()
+                Task {
                     _ = await entry.task.result
+                    group.leave()
                 }
-                semaphore.signal()
             }
-            semaphore.wait()
+            let waitResult = group.wait(timeout: .now() + 5)
+            if waitResult == .timedOut {
+                Self.logger.warning("exportAll timed out waiting for \(pendingTasks.count) pending async write(s); exporting current persisted state")
+            }
         }
         var result: [String: Data] = [:]
         let allKeys = defaults.dictionaryRepresentation().keys
@@ -279,20 +301,7 @@ nonisolated final class StorageService {
             let expected = data[shortKey]
             let persisted = defaults.data(forKey: fullKey)
             if persisted == nil || persisted != expected {
-                var rollbackFailures: [String] = []
-                for entry in previousSnapshot {
-                    if let prev = entry.previousData {
-                        defaults.set(prev, forKey: entry.fullKey)
-                        if defaults.data(forKey: entry.fullKey) != prev {
-                            rollbackFailures.append(entry.fullKey)
-                        }
-                    } else {
-                        defaults.removeObject(forKey: entry.fullKey)
-                        if defaults.data(forKey: entry.fullKey) != nil {
-                            rollbackFailures.append(entry.fullKey)
-                        }
-                    }
-                }
+                let rollbackFailures = rollbackSnapshot(previousSnapshot)
                 if !rollbackFailures.isEmpty {
                     Self.logger.error("Rollback verification failed for keys: \(rollbackFailures.joined(separator: ", "), privacy: .public)")
                     throw ImportValidationError.persistenceVerificationFailed(key: "rollback:\(rollbackFailures.joined(separator: ","))")
@@ -303,15 +312,44 @@ nonisolated final class StorageService {
         return data.count
     }
 
+    @discardableResult
+    private func rollbackSnapshot(_ snapshot: [(fullKey: String, previousData: Data?)]) -> [String] {
+        var rollbackFailures: [String] = []
+        for entry in snapshot {
+            cancelPendingAsyncTask(forKey: entry.fullKey)
+            if let prev = entry.previousData {
+                defaults.set(prev, forKey: entry.fullKey)
+                if defaults.data(forKey: entry.fullKey) != prev {
+                    rollbackFailures.append(entry.fullKey)
+                }
+            } else {
+                defaults.removeObject(forKey: entry.fullKey)
+                if defaults.data(forKey: entry.fullKey) != nil {
+                    rollbackFailures.append(entry.fullKey)
+                }
+            }
+        }
+        return rollbackFailures
+    }
+
+    private func isAsyncGenerationCurrent(_ generation: UInt64, forKey key: String, id: UUID) -> Bool {
+        asyncTasksLock.withLock {
+            guard let entry = pendingAsyncTasks[key] else { return false }
+            return entry.id == id && entry.generation == generation
+        }
+    }
+
     private func cancelPendingAsyncTask(forKey key: String) {
         let task = asyncTasksLock.withLock {
-            pendingAsyncTasks.removeValue(forKey: key)?.task
+            asyncGeneration &+= 1
+            return pendingAsyncTasks.removeValue(forKey: key)?.task
         }
         task?.cancel()
     }
 
     private func cancelAllPendingAsyncTasks() {
-        let tasks = asyncTasksLock.withLock {
+        let tasks: [PendingAsyncTask] = asyncTasksLock.withLock {
+            asyncGeneration &+= 1
             let values = Array(pendingAsyncTasks.values)
             pendingAsyncTasks.removeAll()
             return values

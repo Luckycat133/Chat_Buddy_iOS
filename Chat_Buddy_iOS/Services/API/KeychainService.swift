@@ -142,18 +142,24 @@ enum KeychainService {
             if addStatus != errSecSuccess {
                 var rollbackQuery = query
                 rollbackQuery[kSecValueData] = readableExistingData
-                rollbackQuery[kSecAttrAccessible] = existingAccessible ?? accessible
                 if let existingAccessControl {
                     rollbackQuery[kSecAttrAccessControl] = existingAccessControl
-                } else if let biometricAccessControl, requireBiometric {
-                    rollbackQuery[kSecAttrAccessControl] = biometricAccessControl
+                } else {
+                    rollbackQuery[kSecAttrAccessible] = existingAccessible ?? accessible
                 }
                 if let authContext = context {
                     rollbackQuery[kSecUseAuthenticationContext] = authContext
                 }
-                let rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
+                var rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
+                if rollbackStatus != errSecSuccess && existingAccessControl != nil {
+                    // If restoring the original SecAccessControl fails, fall back to accessibility-only
+                    // so the existing secret is still recovered rather than permanently lost.
+                    rollbackQuery.removeValue(forKey: kSecAttrAccessControl)
+                    rollbackQuery[kSecAttrAccessible] = existingAccessible ?? accessible
+                    rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
+                }
                 if rollbackStatus != errSecSuccess {
-                    logger.error("Failed to rollback item for key \(key): \(rollbackStatus)")
+                    logger.error("Failed to rollback item for key \(key): addStatus=\(addStatus), rollbackStatus=\(rollbackStatus)")
                     throw KeychainError.rollbackFailed(addStatus: addStatus, rollbackStatus: rollbackStatus)
                 }
                 logger.error("Failed to add updated item for key \(key): \(addStatus)")

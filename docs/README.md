@@ -6,6 +6,7 @@ Navigation index for all documentation in `docs/`. For project overview, roadmap
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Native SwiftUI architecture, state management, and persistence overview (English & 中文)
 - [DEVELOPMENT.md](DEVELOPMENT.md) — Xcode prerequisites, local build/test workflow, and development conventions (English & 中文)
+- [agent-reference.md](agent-reference.md) — Directory layout, environment injection, storage keys, and Web-to-iOS mapping reference
 
 ## Feature Parity & Code Reviews
 
@@ -22,3 +23,4 @@ Historical planning, design, and parity records for porting the Chat Buddy Web b
 - [TASK_WebToiOSMigration.md](WebToiOSMigration/TASK_WebToiOSMigration.md) — Atomic task breakdown and dependencies (中文)
 - [ACCEPTANCE_WebToiOSMigration.md](WebToiOSMigration/ACCEPTANCE_WebToiOSMigration.md) — Execution progress and acceptance log (中文)
 - [PARITY_REPORT_2026-03-30.md](WebToiOSMigration/PARITY_REPORT_2026-03-30.md) — Web ↔ iOS feature parity comparison report (2026-03-30, 中文)
+- [WEB_V2_CHAT_RECOVERY.md](WebToiOSMigration/WEB_V2_CHAT_RECOVERY.md) — Web v2 chat recovery notes (中文)
