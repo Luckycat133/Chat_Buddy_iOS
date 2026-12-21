@@ -162,7 +162,7 @@ enum KeychainService {
                     }
                     let fallbackStatus = SecItemAdd(fallbackQuery as CFDictionary, nil)
                     if fallbackStatus == errSecSuccess {
-                        logger.warning("SecAccessControl restore failed for key \(key, privacy: .public) (status=\(rollbackStatus, privacy: .public)); preserved existing credential with accessible fallback")
+                        logger.warning("SecAccessControl restore failed for key \(key, privacy: .public) (status=\(rollbackStatus, privacy: .public)); preserved existing credential with accessible fallback (biometric protection downgraded)")
                         rollbackStatus = errSecSuccess
                     } else {
                         logger.error("SecAccessControl restore failed for key \(key, privacy: .public) (status=\(rollbackStatus, privacy: .public)) and fallback failed (status=\(fallbackStatus, privacy: .public))")

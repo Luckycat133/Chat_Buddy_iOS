@@ -117,8 +117,20 @@ struct DataImporter {
                     }
                 } catch {
                     let previousByID = Dictionary(uniqueKeysWithValues: (previousProfiles ?? []).map { ($0.id, $0) })
+                    var innerRollbackErrors: [String] = []
                     for profileID in syncedProfileIDs.reversed() {
-                        try? syncKeychainValue(previousByID[profileID]?.config.apiKey ?? "", forKey: APIConfigStore.profileKeyKey(profileID))
+                        do {
+                            try syncKeychainValue(previousByID[profileID]?.config.apiKey ?? "", forKey: APIConfigStore.profileKeyKey(profileID))
+                        } catch {
+                            let msg = "profile \(profileID) inner Keychain rollback failed: \(error.localizedDescription)"
+                            logger.error("\(msg, privacy: .public)")
+                            innerRollbackErrors.append(msg)
+                        }
+                    }
+                    if !innerRollbackErrors.isEmpty {
+                        throw DataImportError(
+                            message: "Profile Keychain sync failed (\(error.localizedDescription)); rollback errors: \(innerRollbackErrors.joined(separator: "; "))."
+                        )
                     }
                     throw error
                 }

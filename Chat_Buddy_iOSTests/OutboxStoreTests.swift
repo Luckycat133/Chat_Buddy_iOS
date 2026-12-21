@@ -40,9 +40,9 @@ final class OutboxStoreTests: XCTestCase {
             idempotencyKey: "k1",
             body: Data(),
         )
-        outbox.markSending(id: mutation.id)
+        try outbox.markSending(id: mutation.id)
         XCTAssertEqual(outbox.loadPending(accountId: "user-1").count, 1)
-        outbox.markAccepted(id: mutation.id)
+        try outbox.markAccepted(id: mutation.id)
         XCTAssertEqual(outbox.loadPending(accountId: "user-1").count, 0)
         outbox.delete(id: mutation.id)
     }
@@ -55,10 +55,10 @@ final class OutboxStoreTests: XCTestCase {
             idempotencyKey: "k2",
             body: Data(),
         )
-        outbox.markSending(id: mutation.id)
-        outbox.markFailed(id: mutation.id, error: "boom")
+        try outbox.markSending(id: mutation.id)
+        try outbox.markFailed(id: mutation.id, error: "boom")
         XCTAssertEqual(outbox.loadPending(accountId: "user-1").count, 1)
-        outbox.markConflict(id: mutation.id)
+        try outbox.markConflict(id: mutation.id)
         XCTAssertEqual(outbox.loadPending(accountId: "user-1").count, 0)
     }
 
@@ -70,7 +70,7 @@ final class OutboxStoreTests: XCTestCase {
             idempotencyKey: "conflict-1",
             body: Data("{\"clientIdempotencyKey\":\"conflict-1\",\"content\":\"hello\",\"replyToMessageId\":null}".utf8),
         )
-        outbox.markConflict(id: mutation.id)
+        try outbox.markConflict(id: mutation.id)
         XCTAssertEqual(outbox.loadPending(accountId: "user-1").count, 0)
         XCTAssertEqual(outbox.pendingSnapshots(accountId: "user-1").first?.state, .conflict)
     }

@@ -120,7 +120,11 @@ extension CloudAppState {
         var cleared = await auth.clear()
         var skippedCacheEraseDueToGeneration = false
         if eraseCache {
-            if sessionGeneration == expectedGeneration {
+            // Only skip cache erase if a *different* session transition replaced the
+            // active generation while tearing down (clearAccountPresentation() above
+            // intentionally rotates sessionGeneration once for this endSession call).
+            let generationStillValid = sessionGeneration == expectedGeneration || changingSession
+            if generationStillValid {
                 do {
                     try previous.container.erase()
                 } catch {
@@ -132,7 +136,7 @@ extension CloudAppState {
                 logger.warning("skipped account cache erase due to stale session generation")
             }
         }
-        if sessionGeneration == expectedGeneration {
+        if sessionGeneration == expectedGeneration || changingSession {
             scope = CloudAccountScope(
                 accountId: nil,
                 container: unauthenticatedContainer,
