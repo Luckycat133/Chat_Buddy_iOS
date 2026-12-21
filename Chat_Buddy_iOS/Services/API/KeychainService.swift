@@ -152,7 +152,7 @@ enum KeychainService {
                     rollbackQuery[kSecUseAuthenticationContext] = authContext
                 }
                 let rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
-                if rollbackStatus != errSecSuccess && rollbackStatus != errSecDuplicateItem {
+                if rollbackStatus != errSecSuccess {
                     logger.error("Failed to rollback item for key \(key): \(rollbackStatus)")
                     throw KeychainError.rollbackFailed(addStatus: addStatus, rollbackStatus: rollbackStatus)
                 }

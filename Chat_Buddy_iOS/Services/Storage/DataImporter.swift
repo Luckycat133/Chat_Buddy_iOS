@@ -52,61 +52,121 @@ struct DataImporter {
 
         var count = 0
 
+        var previousStorageSnapshot: [String: Data?]? = nil
+        var previousMomentsBackupDir: URL? = nil
+        var previousMomentsBackupEntries: [String: URL] = [:]
+        var previousApiConfig: APIConfig? = nil
+        var previousProfiles: [APIProfile]? = nil
+        var previousSettings: (
+            uiLanguage: AppLanguage,
+            aiLanguage: AILanguage,
+            themeMode: ThemeMode,
+            oledEnabled: Bool,
+            animationIntensity: AnimationIntensity,
+            hasCompletedOnboarding: Bool
+        )? = nil
+
         if let raw = backup.storageData {
             try validateStorageData(raw, decoder: decoder)
+            previousStorageSnapshot = StorageService.shared.captureSnapshot(for: raw.keys)
             count += try StorageService.shared.importAllValidated(raw)
         }
 
         if let images = backup.momentsImages {
-            count += try restoreMomentsImages(images)
+            let restoreResult = try restoreMomentsImages(images)
+            count += restoreResult.count
+            previousMomentsBackupDir = restoreResult.backupDir
+            previousMomentsBackupEntries = restoreResult.backupEntries
         }
 
-        if let config = backup.apiConfig {
-            configStore.activeConfig = config
-            // 如果备份中包含 API 密钥，也保存到 Keychain
-            if !config.apiKey.isEmpty {
-                try KeychainService.set(APIConfigStore.activeKeyKey, value: config.apiKey)
+        do {
+            if let config = backup.apiConfig {
+                previousApiConfig = configStore.activeConfig
+                configStore.activeConfig = config
+                // 如果备份中包含 API 密钥，也保存到 Keychain
+                if !config.apiKey.isEmpty {
+                    try KeychainService.set(APIConfigStore.activeKeyKey, value: config.apiKey)
+                }
+                count += 1
             }
-            count += 1
-        }
 
-        if let profiles = backup.apiProfiles {
-            configStore.profiles = profiles
-            // 如果备份中包含 API 密钥，也保存到 Keychain
-            for profile in profiles {
-                if !profile.config.apiKey.isEmpty {
-                    try KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
+            if let profiles = backup.apiProfiles {
+                previousProfiles = configStore.profiles
+                configStore.profiles = profiles
+                // 如果备份中包含 API 密钥，也保存到 Keychain
+                for profile in profiles {
+                    if !profile.config.apiKey.isEmpty {
+                        try KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
+                    }
+                }
+                count += profiles.count
+            }
+
+            if let settings = backup.settings {
+                previousSettings = (
+                    uiLanguage: localization.uiLanguage,
+                    aiLanguage: localization.aiLanguage,
+                    themeMode: themeManager.mode,
+                    oledEnabled: themeManager.oledEnabled,
+                    animationIntensity: themeManager.animationIntensity,
+                    hasCompletedOnboarding: appState.hasCompletedOnboarding
+                )
+                if let lang = settings["uiLanguage"], let appLang = AppLanguage(rawValue: lang) {
+                    localization.uiLanguage = appLang
+                    count += 1
+                }
+                if let aiLang = settings["aiLanguage"], let al = AILanguage(rawValue: aiLang) {
+                    localization.aiLanguage = al
+                    count += 1
+                }
+                if let mode = settings["themeMode"], let tm = ThemeMode(rawValue: mode) {
+                    themeManager.mode = tm
+                    count += 1
+                }
+                if let oled = settings["oledEnabled"] {
+                    themeManager.oledEnabled = oled == "true"
+                    count += 1
+                }
+                if let anim = settings["animationIntensity"], let ai = AnimationIntensity(rawValue: anim) {
+                    themeManager.animationIntensity = ai
+                    count += 1
+                }
+                if let completed = settings["hasCompletedOnboarding"] {
+                    appState.hasCompletedOnboarding = (completed == "true")
+                    count += 1
                 }
             }
-            count += profiles.count
+        } catch {
+            if let previousApiConfig {
+                configStore.activeConfig = previousApiConfig
+                if !previousApiConfig.apiKey.isEmpty {
+                    try? KeychainService.set(APIConfigStore.activeKeyKey, value: previousApiConfig.apiKey)
+                }
+            }
+            if let previousProfiles {
+                configStore.profiles = previousProfiles
+                for profile in previousProfiles where !profile.config.apiKey.isEmpty {
+                    try? KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
+                }
+            }
+            if let previousSettings {
+                localization.uiLanguage = previousSettings.uiLanguage
+                localization.aiLanguage = previousSettings.aiLanguage
+                themeManager.mode = previousSettings.themeMode
+                themeManager.oledEnabled = previousSettings.oledEnabled
+                themeManager.animationIntensity = previousSettings.animationIntensity
+                appState.hasCompletedOnboarding = previousSettings.hasCompletedOnboarding
+            }
+            if let previousStorageSnapshot {
+                StorageService.shared.restoreSnapshot(previousStorageSnapshot)
+            }
+            if !previousMomentsBackupEntries.isEmpty {
+                restoreMomentsBackup(entries: previousMomentsBackupEntries, backupDir: previousMomentsBackupDir)
+            }
+            throw error
         }
 
-        if let settings = backup.settings {
-            if let lang = settings["uiLanguage"], let appLang = AppLanguage(rawValue: lang) {
-                localization.uiLanguage = appLang
-                count += 1
-            }
-            if let aiLang = settings["aiLanguage"], let al = AILanguage(rawValue: aiLang) {
-                localization.aiLanguage = al
-                count += 1
-            }
-            if let mode = settings["themeMode"], let tm = ThemeMode(rawValue: mode) {
-                themeManager.mode = tm
-                count += 1
-            }
-            if let oled = settings["oledEnabled"] {
-                themeManager.oledEnabled = oled == "true"
-                count += 1
-            }
-            if let anim = settings["animationIntensity"], let ai = AnimationIntensity(rawValue: anim) {
-                themeManager.animationIntensity = ai
-                count += 1
-            }
-            if let completed = settings["hasCompletedOnboarding"] {
-                appState.hasCompletedOnboarding = (completed == "true")
-                count += 1
-            }
-        }
+        cleanupMomentsBackup(dir: previousMomentsBackupDir)
 
         for store in stores {
             store.reloadFromStorage()
@@ -154,7 +214,13 @@ struct DataImporter {
         }
     }
 
-    private static func restoreMomentsImages(_ images: [String: Data]) throws -> Int {
+    private struct MomentsRestoreResult {
+        let count: Int
+        let backupDir: URL?
+        let backupEntries: [String: URL]
+    }
+
+    private static func restoreMomentsImages(_ images: [String: Data]) throws -> MomentsRestoreResult {
         let fileManager = FileManager.default
         let directory = MomentsStore.momentsDirectory()
 
@@ -163,15 +229,13 @@ struct DataImporter {
         defer { try? fileManager.removeItem(at: tempDir) }
 
         var count = 0
-        var hasUnsafeEntry = false
+        var hasWriteOrMoveFailure = false
         for (filename, data) in images {
             let safeName = URL(fileURLWithPath: filename).lastPathComponent
             guard !safeName.isEmpty, safeName != ".", safeName != ".." else {
-                hasUnsafeEntry = true
                 continue
             }
             if filename.contains("/") || filename.contains("\\") || filename == "." || filename == ".." {
-                hasUnsafeEntry = true
                 continue
             }
             let target = tempDir.appendingPathComponent(safeName)
@@ -184,7 +248,6 @@ struct DataImporter {
                 isSymlink = true
             }
             if isSymlink {
-                hasUnsafeEntry = true
                 try? fileManager.removeItem(at: target)
                 continue
             }
@@ -192,32 +255,32 @@ struct DataImporter {
                 try data.write(to: target, options: .atomic)
                 count += 1
             } catch {
-                hasUnsafeEntry = true
+                hasWriteOrMoveFailure = true
             }
         }
 
-        if count > 0 || (images.isEmpty && !hasUnsafeEntry) {
-            let existingBackupEntries: [String: URL]
-            if !hasUnsafeEntry {
-                let backupDir = tempDir.deletingLastPathComponent().appendingPathComponent("_import_prev_\(UUID().uuidString)", isDirectory: true)
-                try? fileManager.createDirectory(at: backupDir, withIntermediateDirectories: true)
+        var existingBackupEntries: [String: URL] = [:]
+        var backupDir: URL? = nil
+        if count > 0 || images.isEmpty {
+            if !hasWriteOrMoveFailure {
+                let stagedDir = tempDir.deletingLastPathComponent().appendingPathComponent("_import_prev_\(UUID().uuidString)", isDirectory: true)
+                try? fileManager.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+                backupDir = stagedDir
                 var stagedBackups: [String: URL] = [:]
                 let existing = (try? fileManager.contentsOfDirectory(
                     at: directory,
                     includingPropertiesForKeys: [.isSymbolicLinkKey],
                     options: [.skipsHiddenFiles]
                 )) ?? []
-                for file in existing where !file.hasDirectoryPath && file.lastPathComponent != "_import_tmp" && !file.lastPathComponent.hasPrefix("_import_prev_") {
+                for file in existing where !file.hasDirectoryPath && !file.lastPathComponent.hasPrefix("_import_tmp") && !file.lastPathComponent.hasPrefix("_import_prev_") {
                     let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey])
                     if values?.isSymbolicLink == true { continue }
-                    let backupURL = backupDir.appendingPathComponent(file.lastPathComponent)
+                    let backupURL = stagedDir.appendingPathComponent(file.lastPathComponent)
                     if (try? fileManager.moveItem(at: file, to: backupURL)) != nil {
                         stagedBackups[file.lastPathComponent] = backupURL
                     }
                 }
                 existingBackupEntries = stagedBackups
-            } else {
-                existingBackupEntries = [:]
             }
 
             let imported = try fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: [.isSymbolicLinkKey])
@@ -238,39 +301,35 @@ struct DataImporter {
                 }
             }
 
-            if !hasUnsafeEntry && !moveFailed {
-                for (name, backupURL) in existingBackupEntries where !movedNames.contains(name) {
-                    try? fileManager.removeItem(at: backupURL)
-                }
-            } else {
-                for name in movedNames {
-                    let dest = directory.appendingPathComponent(name)
-                    try? fileManager.removeItem(at: dest)
-                }
-                for (name, backupURL) in existingBackupEntries {
-                    let dest = directory.appendingPathComponent(name)
-                    if !fileManager.fileExists(atPath: dest.path) {
-                        try? fileManager.moveItem(at: backupURL, to: dest)
-                    } else {
-                        try? fileManager.removeItem(at: backupURL)
-                    }
-                }
-                if let backupParent = existingBackupEntries.values.first?.deletingLastPathComponent() {
-                    try? fileManager.removeItem(at: backupParent)
-                }
+            if hasWriteOrMoveFailure || moveFailed {
+                restoreMomentsBackup(entries: existingBackupEntries, backupDir: backupDir)
                 if moveFailed {
                     throw DataImportError(message: "Failed to restore Moments images atomically; rolled back previous images.")
                 }
-                if hasUnsafeEntry {
-                    return 0
-                }
-            }
-            if let backupParent = existingBackupEntries.values.first?.deletingLastPathComponent() {
-                try? fileManager.removeItem(at: backupParent)
+                return MomentsRestoreResult(count: count, backupDir: nil, backupEntries: [:])
             }
         }
 
-        return count
+        return MomentsRestoreResult(count: count, backupDir: backupDir, backupEntries: existingBackupEntries)
+    }
+
+    private static func restoreMomentsBackup(entries: [String: URL], backupDir: URL?) {
+        let fileManager = FileManager.default
+        let directory = MomentsStore.momentsDirectory()
+        for (name, backupURL) in entries {
+            let dest = directory.appendingPathComponent(name)
+            if !fileManager.fileExists(atPath: dest.path) {
+                try? fileManager.moveItem(at: backupURL, to: dest)
+            } else {
+                try? fileManager.removeItem(at: backupURL)
+            }
+        }
+        cleanupMomentsBackup(dir: backupDir)
+    }
+
+    private static func cleanupMomentsBackup(dir: URL?) {
+        guard let dir else { return }
+        try? FileManager.default.removeItem(at: dir)
     }
 
     private static func checkCompatibility(_ backup: AppBackup) -> ImportCompatibility {

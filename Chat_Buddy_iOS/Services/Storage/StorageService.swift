@@ -14,13 +14,12 @@ import os.log
 nonisolated final class StorageService {
     static let shared = StorageService()
 
-    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.chatbuddy.ios", category: "StorageService")
+    private static let logger = Logger.app(category: "StorageService")
 
-    /// Fresh instance per call — JSON coders are not thread-safe, and this one
-    /// is reached from the main thread, from `setAsync`'s detached task and from
-    /// the APIClient actor's executor.
-    private static var encoder: JSONEncoder { JSONEncoder() }
-    private static var decoder: JSONDecoder { JSONDecoder() }
+    /// Reusable encoder/decoder templates — call `makeEncoder()` / `makeDecoder()`
+    /// so each call gets an isolated instance (JSON coders are not thread-safe).
+    private static func makeEncoder() -> JSONEncoder { JSONEncoder() }
+    private static func makeDecoder() -> JSONDecoder { JSONDecoder() }
 
     enum ImportValidationError: LocalizedError {
         case keyNotAllowed(String)
@@ -86,7 +85,7 @@ nonisolated final class StorageService {
         let fullKey = prefixedKey(key)
         guard let data = defaults.data(forKey: fullKey) else { return defaultValue }
         do {
-            return try Self.decoder.decode(T.self, from: data)
+            return try Self.makeDecoder().decode(T.self, from: data)
         } catch {
             Self.logger.error("Error decoding key \"\(key)\": \(error.localizedDescription)")
             return defaultValue
@@ -97,7 +96,7 @@ nonisolated final class StorageService {
         let fullKey = prefixedKey(key)
         guard let data = defaults.data(forKey: fullKey) else { return nil }
         do {
-            return try Self.decoder.decode(T.self, from: data)
+            return try Self.makeDecoder().decode(T.self, from: data)
         } catch {
             Self.logger.error("Error decoding key \"\(key)\": \(error.localizedDescription)")
             return nil
@@ -108,7 +107,7 @@ nonisolated final class StorageService {
     func set<T: Codable>(_ key: String, value: T) -> Bool {
         let fullKey = prefixedKey(key)
         do {
-            let data = try Self.encoder.encode(value)
+            let data = try Self.makeEncoder().encode(value)
             defaults.set(data, forKey: fullKey)
             return true
         } catch {
@@ -129,7 +128,7 @@ nonisolated final class StorageService {
             }
             await withTaskCancellationHandler {
                 do {
-                    let data = try Self.encoder.encode(value)
+                    let data = try Self.makeEncoder().encode(value)
                     try Task.checkCancellation()
                     let keyName = fullKey
                     let payload = data
@@ -154,7 +153,9 @@ nonisolated final class StorageService {
     }
 
     func remove(_ key: String) {
-        defaults.removeObject(forKey: prefixedKey(key))
+        let fullKey = prefixedKey(key)
+        cancelPendingAsyncTask(forKey: fullKey)
+        defaults.removeObject(forKey: fullKey)
     }
 
     /// One-time storage key migration.
@@ -176,9 +177,29 @@ nonisolated final class StorageService {
     }
 
     func clear() {
+        cancelAllPendingAsyncTasks()
         let allKeys = defaults.dictionaryRepresentation().keys
         for key in allKeys where key.hasPrefix(prefix) {
             defaults.removeObject(forKey: key)
+        }
+    }
+
+    func captureSnapshot(for keys: some Sequence<String>) -> [String: Data?] {
+        var snapshot: [String: Data?] = [:]
+        for key in keys {
+            let fullKey = prefixedKey(key)
+            snapshot[fullKey] = defaults.data(forKey: fullKey)
+        }
+        return snapshot
+    }
+
+    func restoreSnapshot(_ snapshot: [String: Data?]) {
+        for (fullKey, previousData) in snapshot {
+            if let previousData {
+                defaults.set(previousData, forKey: fullKey)
+            } else {
+                defaults.removeObject(forKey: fullKey)
+            }
         }
     }
 
@@ -226,6 +247,9 @@ nonisolated final class StorageService {
                 )
             }
         }
+        for key in data.keys {
+            cancelPendingAsyncTask(forKey: prefixedKey(key))
+        }
         // Snapshot previous values before mutating so a failure can roll back.
         var previousSnapshot: [(fullKey: String, previousData: Data?)] = []
         previousSnapshot.reserveCapacity(data.count)
@@ -266,6 +290,24 @@ nonisolated final class StorageService {
         return data.count
     }
 
+    private func cancelPendingAsyncTask(forKey key: String) {
+        let task = asyncTasksLock.withLock {
+            pendingAsyncTasks.removeValue(forKey: key)?.task
+        }
+        task?.cancel()
+    }
+
+    private func cancelAllPendingAsyncTasks() {
+        let tasks = asyncTasksLock.withLock {
+            let values = Array(pendingAsyncTasks.values)
+            pendingAsyncTasks.removeAll()
+            return values
+        }
+        for entry in tasks {
+            entry.task.cancel()
+        }
+    }
+
     private func removePendingAsyncTask(forKey key: String, id: UUID) {
         asyncTasksLock.withLock {
             if pendingAsyncTasks[key]?.id == id {
@@ -279,6 +321,8 @@ nonisolated final class StorageService {
     }
 }
 
+/// Bridges `UserDefaults` into `setAsync`'s detached encoder task; the actual
+/// `UserDefaults.set(_:forKey:)` write is always dispatched back to `MainActor`.
 private struct UnsafeSendableBox<Value>: @unchecked Sendable {
     let value: Value
     init(_ value: Value) { self.value = value }
