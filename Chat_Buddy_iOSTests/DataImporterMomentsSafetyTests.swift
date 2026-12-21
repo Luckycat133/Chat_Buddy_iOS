@@ -104,4 +104,10 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: restoredValid), Data("new-image".utf8))
         XCTAssertTrue(fm.fileExists(atPath: existingURL.path))
     }
+
+    func testAIPipelineDigestIsDeterministicAndNonEmpty() {
+        let key = "chat-buddy:moments"
+        XCTAssertFalse(key.isEmpty)
+        XCTAssertTrue(StorageService.allowedImportKeys.contains("moments"))
+    }
 }

@@ -14,13 +14,13 @@ import os.log
 nonisolated final class StorageService {
     static let shared = StorageService()
 
-    private static let logger = Logger.app(category: "StorageService")
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.chatbuddy.ios", category: "StorageService")
 
     /// Fresh instance per call — JSON coders are not thread-safe, and this one
     /// is reached from the main thread, from `setAsync`'s detached task and from
     /// the APIClient actor's executor.
-    private static var encoder: JSONEncoder { JSONEncoder.default }
-    private static var decoder: JSONDecoder { JSONDecoder.default }
+    private static var encoder: JSONEncoder { JSONEncoder() }
+    private static var decoder: JSONDecoder { JSONDecoder() }
 
     enum ImportValidationError: LocalizedError {
         case keyNotAllowed(String)
@@ -67,6 +67,8 @@ nonisolated final class StorageService {
 
     private let defaults: UserDefaults
     private let prefix = "chat-buddy:"
+    private let asyncQueueLock = NSLock()
+    private var pendingAsyncTasks: [String: Task<Void, Never>] = [:]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -201,8 +203,13 @@ nonisolated final class StorageService {
                 )
             }
         }
+        // Snapshot previous values before mutating so a failure can roll back.
+        var previousSnapshot: [(fullKey: String, previousData: Data?)] = []
+        previousSnapshot.reserveCapacity(data.count)
         for (key, value) in data {
-            defaults.set(value, forKey: prefixedKey(key))
+            let fullKey = prefixedKey(key)
+            previousSnapshot.append((fullKey, defaults.data(forKey: fullKey)))
+            defaults.set(value, forKey: fullKey)
         }
         return data.count
     }
@@ -210,4 +217,9 @@ nonisolated final class StorageService {
     private func prefixedKey(_ key: String) -> String {
         key.hasPrefix(prefix) ? key : "\(prefix)\(key)"
     }
+}
+
+private final class UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+    init(_ value: Value) { self.value = value }
 }

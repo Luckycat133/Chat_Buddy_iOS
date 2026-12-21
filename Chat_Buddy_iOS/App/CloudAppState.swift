@@ -181,11 +181,11 @@ public final class CloudAppState: ObservableObject {
                 if enableRealtime { await current.realtime.connect() }
                 try current.lifetime.check()
                 try Task.checkCancellation()
-                if self.isCurrentGeneration(generation), self.stage == .loading || self.stage == .offline {
+                if self.isCurrentGeneration(generation), self.isCurrentLifetime(current.lifetime), self.stage == .loading || self.stage == .offline {
                     await self.routeAfterSync()
                 }
             } catch {
-                guard current.lifetime.isActive, !Task.isCancelled, self.isCurrentGeneration(generation) else { return }
+                guard current.lifetime.isActive, !Task.isCancelled, self.isCurrentGeneration(generation), self.isCurrentLifetime(current.lifetime) else { return }
                 self.logger.notice("initial sync failed: \(String(describing: error), privacy: .private)")
                 self.errorMessage = "cloud_sync_unavailable"
                 self.stage = .offline

@@ -142,7 +142,7 @@ struct MomentCardView: View {
                 let targetURL = url
                 let maxDimension = maxPixelSize
                 let loaded: UIImage? = await Task.detached(priority: .utility) {
-                    await MomentCardView.loadDownsampledImage(at: targetURL, maxPixelSize: maxDimension)
+                    MomentCardView.loadDownsampledImage(at: targetURL, maxPixelSize: maxDimension)
                 }.value
                 guard !Task.isCancelled else { return }
                 if let loaded {

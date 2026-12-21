@@ -124,8 +124,8 @@ enum KeychainService {
             let existingAttrs = copyExistingAttributes(for: key, context: context)
             existingAccessControl = existingAttrs.accessControl
             existingAccessible = existingAttrs.accessible
-            guard existingData != nil || existingAccessControl != nil else {
-                logger.error("Aborting Keychain replacement for key \(key): unable to read existing item before delete")
+            guard let readableExistingData = existingData, !readableExistingData.isEmpty else {
+                logger.error("Aborting Keychain replacement for key \(key): unable to read existing data before delete")
                 throw KeychainError.itemUpdateFailed(updateStatus)
             }
             var deleteQuery = query
@@ -139,22 +139,20 @@ enum KeychainService {
             }
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
             if addStatus != errSecSuccess {
-                if let existingData {
-                    var rollbackQuery = query
-                    rollbackQuery[kSecValueData] = existingData
-                    rollbackQuery[kSecAttrAccessible] = existingAccessible ?? accessible
-                    if let biometricAccessControl, requireBiometric {
-                        rollbackQuery[kSecAttrAccessControl] = biometricAccessControl
-                    } else if let existingAccessControl {
-                        rollbackQuery[kSecAttrAccessControl] = existingAccessControl
-                    }
-                    if let authContext = context {
-                        rollbackQuery[kSecUseAuthenticationContext] = authContext
-                    }
-                    let rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
-                    if rollbackStatus != errSecSuccess && rollbackStatus != errSecDuplicateItem {
-                        logger.error("Failed to rollback item for key \(key): \(rollbackStatus)")
-                    }
+                var rollbackQuery = query
+                rollbackQuery[kSecValueData] = readableExistingData
+                rollbackQuery[kSecAttrAccessible] = existingAccessible ?? accessible
+                if let biometricAccessControl, requireBiometric {
+                    rollbackQuery[kSecAttrAccessControl] = biometricAccessControl
+                } else if let existingAccessControl {
+                    rollbackQuery[kSecAttrAccessControl] = existingAccessControl
+                }
+                if let authContext = context {
+                    rollbackQuery[kSecUseAuthenticationContext] = authContext
+                }
+                let rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
+                if rollbackStatus != errSecSuccess && rollbackStatus != errSecDuplicateItem {
+                    logger.error("Failed to rollback item for key \(key): \(rollbackStatus)")
                 }
                 logger.error("Failed to add updated item for key \(key): \(addStatus)")
                 throw KeychainError.itemAddFailed(addStatus)
