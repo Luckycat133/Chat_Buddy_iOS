@@ -205,6 +205,12 @@ struct DataImporter {
                 _ = try decoder.decode(MomentsData.self, from: blob)
             case "personas.custom":
                 _ = try decoder.decode([Persona].self, from: blob)
+            case "stickers":
+                _ = try JSONSerialization.jsonObject(with: blob)
+            case "ragIndex":
+                _ = try JSONSerialization.jsonObject(with: blob)
+            case "greetingCooldowns":
+                _ = try JSONSerialization.jsonObject(with: blob)
             case "social", "backgrounds", "bookmarks", "drafts", "userProfile", "accentColor", "intimacy",
                  "friends.groups", "friends.meta", "knowledgeBase", "knowledgeGraph.custom":
                 _ = try JSONSerialization.jsonObject(with: blob)
@@ -228,6 +234,7 @@ struct DataImporter {
         try? fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: tempDir) }
 
+        var stagedTempFiles: [String: URL] = [:]
         var count = 0
         var hasWriteOrMoveFailure = false
         for (filename, data) in images {
@@ -236,6 +243,11 @@ struct DataImporter {
                 continue
             }
             if filename.contains("/") || filename.contains("\\") || filename == "." || filename == ".." {
+                continue
+            }
+            let dest = directory.appendingPathComponent(safeName)
+            if let destValues = try? dest.resourceValues(forKeys: [.isSymbolicLinkKey]),
+               destValues.isSymbolicLink == true {
                 continue
             }
             let target = tempDir.appendingPathComponent(safeName)
@@ -248,11 +260,11 @@ struct DataImporter {
                 isSymlink = true
             }
             if isSymlink {
-                try? fileManager.removeItem(at: target)
                 continue
             }
             do {
                 try data.write(to: target, options: .atomic)
+                stagedTempFiles[safeName] = target
                 count += 1
             } catch {
                 hasWriteOrMoveFailure = true
@@ -261,7 +273,7 @@ struct DataImporter {
 
         var existingBackupEntries: [String: URL] = [:]
         var backupDir: URL? = nil
-        if count > 0 || images.isEmpty {
+        if !stagedTempFiles.isEmpty || images.isEmpty {
             if !hasWriteOrMoveFailure {
                 let stagedDir = tempDir.deletingLastPathComponent().appendingPathComponent("_import_prev_\(UUID().uuidString)", isDirectory: true)
                 try? fileManager.createDirectory(at: stagedDir, withIntermediateDirectories: true)
@@ -281,32 +293,31 @@ struct DataImporter {
                     }
                 }
                 existingBackupEntries = stagedBackups
-            }
 
-            let imported = try fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: [.isSymbolicLinkKey])
-            var movedNames = Set<String>()
-            var moveFailed = false
-            for file in imported {
-                let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey])
-                if values?.isSymbolicLink == true { continue }
-                let dest = directory.appendingPathComponent(file.lastPathComponent)
-                do {
-                    if fileManager.fileExists(atPath: dest.path) {
-                        try fileManager.removeItem(at: dest)
+                var movedNames = Set<String>()
+                var moveFailed = false
+                for (name, tempFile) in stagedTempFiles {
+                    let dest = directory.appendingPathComponent(name)
+                    do {
+                        if fileManager.fileExists(atPath: dest.path) {
+                            try fileManager.removeItem(at: dest)
+                        }
+                        try fileManager.moveItem(at: tempFile, to: dest)
+                        movedNames.insert(name)
+                    } catch {
+                        moveFailed = true
                     }
-                    try fileManager.moveItem(at: file, to: dest)
-                    movedNames.insert(file.lastPathComponent)
-                } catch {
-                    moveFailed = true
                 }
-            }
 
-            if hasWriteOrMoveFailure || moveFailed {
-                restoreMomentsBackup(entries: existingBackupEntries, backupDir: backupDir)
                 if moveFailed {
+                    for name in movedNames {
+                        try? fileManager.removeItem(at: directory.appendingPathComponent(name))
+                    }
+                    restoreMomentsBackup(entries: existingBackupEntries, backupDir: backupDir)
                     throw DataImportError(message: "Failed to restore Moments images atomically; rolled back previous images.")
                 }
-                return MomentsRestoreResult(count: count, backupDir: nil, backupEntries: [:])
+            } else {
+                throw DataImportError(message: "Failed to stage Moments images for import.")
             }
         }
 

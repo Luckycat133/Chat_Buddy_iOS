@@ -205,6 +205,17 @@ nonisolated final class StorageService {
     }
 
     func exportAll() -> [String: Data] {
+        let pendingTasks = asyncTasksLock.withLock { Array(pendingAsyncTasks.values) }
+        if !pendingTasks.isEmpty {
+            let semaphore = DispatchSemaphore(value: 0)
+            Task {
+                for entry in pendingTasks {
+                    _ = await entry.task.result
+                }
+                semaphore.signal()
+            }
+            semaphore.wait()
+        }
         var result: [String: Data] = [:]
         let allKeys = defaults.dictionaryRepresentation().keys
         for key in allKeys where key.hasPrefix(prefix) {
@@ -284,6 +295,7 @@ nonisolated final class StorageService {
                 }
                 if !rollbackFailures.isEmpty {
                     Self.logger.error("Rollback verification failed for keys: \(rollbackFailures.joined(separator: ", "), privacy: .public)")
+                    throw ImportValidationError.persistenceVerificationFailed(key: "rollback:\(rollbackFailures.joined(separator: ","))")
                 }
                 throw ImportValidationError.persistenceVerificationFailed(key: shortKey)
             }

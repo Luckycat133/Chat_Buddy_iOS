@@ -143,10 +143,10 @@ enum KeychainService {
                 var rollbackQuery = query
                 rollbackQuery[kSecValueData] = readableExistingData
                 rollbackQuery[kSecAttrAccessible] = existingAccessible ?? accessible
-                if let biometricAccessControl, requireBiometric {
-                    rollbackQuery[kSecAttrAccessControl] = biometricAccessControl
-                } else if let existingAccessControl {
+                if let existingAccessControl {
                     rollbackQuery[kSecAttrAccessControl] = existingAccessControl
+                } else if let biometricAccessControl, requireBiometric {
+                    rollbackQuery[kSecAttrAccessControl] = biometricAccessControl
                 }
                 if let authContext = context {
                     rollbackQuery[kSecUseAuthenticationContext] = authContext
