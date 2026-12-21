@@ -198,7 +198,7 @@ enum KeychainService {
         if let rawAccessible = attributes[kSecAttrAccessible] {
             let cfAccessible = rawAccessible as CFTypeRef
             if CFGetTypeID(cfAccessible) == CFStringGetTypeID() {
-                accessible = Unmanaged<CFString>.fromOpaque(Unmanaged.passUnretained(cfAccessible).toOpaque()).takeUnretainedValue()
+                accessible = (cfAccessible as! CFString)
             } else {
                 accessible = nil
             }
@@ -212,7 +212,7 @@ enum KeychainService {
         guard CFGetTypeID(cfValue) == SecAccessControlGetTypeID() else {
             return (nil, accessible)
         }
-        let accessControl = Unmanaged<SecAccessControl>.fromOpaque(Unmanaged.passUnretained(cfValue).toOpaque()).takeUnretainedValue()
+        let accessControl = (cfValue as! SecAccessControl)
         return (accessControl, accessible)
     }
 

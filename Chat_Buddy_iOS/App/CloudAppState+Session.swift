@@ -25,13 +25,13 @@ extension CloudAppState {
                 urlSession: urlSession,
             )
             let previous = scope
-            previous.lifetime.end()
             stage = .loading
             clearAccountPresentation()
             errorMessage = nil
             accountDeletion = .idle
             if enablePush, previous.accountId != nil { await push.unregister() }
             await previous.stop()
+            previous.lifetime.end()
             if let tokens {
                 await auth.update(tokens: tokens)
                 if let appleSubject {
@@ -112,11 +112,12 @@ extension CloudAppState {
         syncTask?.cancel()
         syncTask = nil
         let previous = scope
-        previous.lifetime.end()
         stage = .loading
         clearAccountPresentation()
+        accountDeletion = .idle
         await previous.realtime.disconnect()
         await previous.stop()
+        previous.lifetime.end()
         if enablePush { await push.unregister() }
         var cleared = await auth.clear()
         scope = CloudAccountScope(

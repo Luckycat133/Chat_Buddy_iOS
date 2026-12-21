@@ -239,12 +239,16 @@ public final class CloudAppState: ObservableObject {
     }
 
     private func bootstrapPushIfReady() async {
-        let lifetime = scope.lifetime
+        let currentScope = scope
+        let lifetime = currentScope.lifetime
         let generation = sessionGeneration
-        guard enablePush, scope.isAuthenticatedActive, stage == .ready, !pushBootstrapped else { return }
-        await push.bootstrap(shouldRegister: { lifetime.isActive }) { [weak self] route in
+        guard enablePush, currentScope.isAuthenticatedActive, stage == .ready, !pushBootstrapped else { return }
+        await push.bootstrap(shouldRegister: { [weak self] in
+            guard let self else { return false }
+            return self.isCurrentGeneration(generation) && self.scope.lifetime === lifetime && lifetime.isActive
+        }) { [weak self] route in
             Task { @MainActor [weak self] in
-                guard let self, lifetime.isActive else { return }
+                guard let self, self.isCurrentGeneration(generation), self.scope.lifetime === lifetime, lifetime.isActive else { return }
                 self.handleIncomingPushRoute(route)
             }
         }
