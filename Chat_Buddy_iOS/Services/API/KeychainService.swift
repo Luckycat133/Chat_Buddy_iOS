@@ -9,6 +9,7 @@ enum KeychainError: LocalizedError {
     case itemAddFailed(OSStatus)
     case itemUpdateFailed(OSStatus)
     case itemDeleteFailed(OSStatus)
+    case rollbackFailed(addStatus: OSStatus, rollbackStatus: OSStatus)
     case unexpectedStatus(OSStatus)
     case itemNotFound
     case unexpectedData
@@ -29,6 +30,8 @@ enum KeychainError: LocalizedError {
             return "Failed to update item in keychain: \(status)"
         case .itemDeleteFailed(let status):
             return "Failed to delete item from keychain: \(status)"
+        case .rollbackFailed(let addStatus, let rollbackStatus):
+            return "Failed to add updated item (\(addStatus)) and rollback failed (\(rollbackStatus))"
         case .unexpectedStatus(let status):
             return "Unexpected keychain status: \(status)"
         case .itemNotFound:
@@ -151,6 +154,7 @@ enum KeychainService {
                 let rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
                 if rollbackStatus != errSecSuccess && rollbackStatus != errSecDuplicateItem {
                     logger.error("Failed to rollback item for key \(key): \(rollbackStatus)")
+                    throw KeychainError.rollbackFailed(addStatus: addStatus, rollbackStatus: rollbackStatus)
                 }
                 logger.error("Failed to add updated item for key \(key): \(addStatus)")
                 throw KeychainError.itemAddFailed(addStatus)

@@ -238,8 +238,9 @@ nonisolated final class StorageService {
             writtenKeys.append(fullKey)
         }
         // Verify persistence round-trip for every written key; roll back on mismatch.
-        for (index, fullKey) in writtenKeys.enumerated() {
-            let expected = data[String(fullKey.dropFirst(prefix.count))]
+        for fullKey in writtenKeys {
+            let shortKey = String(fullKey.dropFirst(prefix.count))
+            let expected = data[shortKey]
             let persisted = defaults.data(forKey: fullKey)
             if persisted == nil || persisted != expected {
                 var rollbackFailures: [String] = []
@@ -259,8 +260,7 @@ nonisolated final class StorageService {
                 if !rollbackFailures.isEmpty {
                     Self.logger.error("Rollback verification failed for keys: \(rollbackFailures.joined(separator: ", "), privacy: .public)")
                 }
-                _ = index
-                throw ImportValidationError.persistenceVerificationFailed(key: fullKey)
+                throw ImportValidationError.persistenceVerificationFailed(key: shortKey)
             }
         }
         return data.count

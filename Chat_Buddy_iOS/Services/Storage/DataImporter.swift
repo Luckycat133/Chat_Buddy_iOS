@@ -255,6 +255,15 @@ struct DataImporter {
                         try? fileManager.removeItem(at: backupURL)
                     }
                 }
+                if let backupParent = existingBackupEntries.values.first?.deletingLastPathComponent() {
+                    try? fileManager.removeItem(at: backupParent)
+                }
+                if moveFailed {
+                    throw DataImportError(message: "Failed to restore Moments images atomically; rolled back previous images.")
+                }
+                if hasUnsafeEntry {
+                    return 0
+                }
             }
             if let backupParent = existingBackupEntries.values.first?.deletingLastPathComponent() {
                 try? fileManager.removeItem(at: backupParent)
