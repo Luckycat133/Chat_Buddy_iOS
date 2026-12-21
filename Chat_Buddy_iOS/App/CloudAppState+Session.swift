@@ -110,9 +110,9 @@ extension CloudAppState {
         changingSession = true
         defer { changingSession = false }
         let previous = scope
-        let expectedGeneration = sessionGeneration
         stage = .loading
         clearAccountPresentation()
+        let expectedGeneration = sessionGeneration
         accountDeletion = .idle
         syncTask?.cancel()
         syncTask = nil

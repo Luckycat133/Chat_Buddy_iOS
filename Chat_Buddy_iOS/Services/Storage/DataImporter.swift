@@ -115,13 +115,32 @@ struct DataImporter {
             if let profiles = backup.apiProfiles {
                 previousProfiles = configStore.profiles
                 configStore.profiles = profiles
-                // Sync Keychain state for profile API keys (including clearing when empty).
-                for profile in profiles {
-                    if !profile.config.apiKey.isEmpty {
-                        try KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
-                    } else {
-                        try KeychainService.delete(APIConfigStore.profileKeyKey(profile.id))
+                // Sync Keychain state for profile API keys (including clearing when empty),
+                // tracking updated keys so a mid-loop failure can roll back only touched keys.
+                var syncedProfileIDs: [UUID] = []
+                do {
+                    for profile in profiles {
+                        if !profile.config.apiKey.isEmpty {
+                            try KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
+                        } else {
+                            try KeychainService.delete(APIConfigStore.profileKeyKey(profile.id))
+                        }
+                        syncedProfileIDs.append(profile.id)
                     }
+                } catch {
+                    let previousByID = Dictionary(uniqueKeysWithValues: (previousProfiles ?? []).map { ($0.id, $0) })
+                    for profileID in syncedProfileIDs.reversed() {
+                        if let prev = previousByID[profileID] {
+                            if !prev.config.apiKey.isEmpty {
+                                try? KeychainService.set(APIConfigStore.profileKeyKey(profileID), value: prev.config.apiKey)
+                            } else {
+                                try? KeychainService.delete(APIConfigStore.profileKeyKey(profileID))
+                            }
+                        } else {
+                            try? KeychainService.delete(APIConfigStore.profileKeyKey(profileID))
+                        }
+                    }
+                    throw error
                 }
                 count += profiles.count
             }
