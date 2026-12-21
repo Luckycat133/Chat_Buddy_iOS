@@ -125,8 +125,12 @@ enum KeychainService {
             let existingAttrs = copyExistingAttributes(for: key, context: context)
             existingAccessControl = existingAttrs.accessControl
             existingAccessible = existingAttrs.accessible
-            guard let readableExistingData = existingData, !readableExistingData.isEmpty else {
-                logger.error("Aborting Keychain replacement for key \(key): unable to read existing data before delete")
+            guard let readableExistingData = existingData else {
+                logger.error("Aborting Keychain replacement for key \(key, privacy: .public): unable to read existing data before delete")
+                throw KeychainError.itemUpdateFailed(updateStatus)
+            }
+            guard !readableExistingData.isEmpty else {
+                logger.warning("Aborting Keychain replacement for key \(key, privacy: .public): existing data is empty before delete")
                 throw KeychainError.itemUpdateFailed(updateStatus)
             }
             var deleteQuery = query
@@ -154,6 +158,7 @@ enum KeychainService {
                 if rollbackStatus != errSecSuccess && existingAccessControl != nil {
                     // If restoring the original SecAccessControl fails, fall back to accessibility-only
                     // so the existing secret is still recovered rather than permanently lost.
+                    logger.warning("SecAccessControl restore failed for key \(key, privacy: .public) (status=\(rollbackStatus)); falling back to accessibility-only rollback")
                     rollbackQuery.removeValue(forKey: kSecAttrAccessControl)
                     rollbackQuery[kSecAttrAccessible] = existingAccessible ?? accessible
                     rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)

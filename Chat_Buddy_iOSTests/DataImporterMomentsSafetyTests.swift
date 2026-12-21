@@ -98,9 +98,11 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         )
 
         XCTAssertEqual(importedCount, 2)
+        // `restoreMomentsImages` uses a unique `_import_tmp_<UUID>` staging directory;
+        // verify no `_import_tmp` staging artifacts remain after import completes.
         let remainingTmp = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.lastPathComponent.hasPrefix("_import_tmp_") }
-        XCTAssertTrue(remainingTmp.isEmpty, "_import_tmp_* should be removed after import")
+            .filter { $0.lastPathComponent.hasPrefix("_import_tmp") }
+        XCTAssertTrue(remainingTmp.isEmpty, "_import_tmp* should be removed after import")
         XCTAssertTrue(fm.fileExists(atPath: outsideTarget.path))
         XCTAssertEqual(try Data(contentsOf: outsideTarget), Data("sentinel".utf8))
 

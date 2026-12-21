@@ -69,21 +69,21 @@ struct DataImporter {
             hasCompletedOnboarding: Bool
         )? = nil
 
-        if let raw = backup.storageData {
-            try validateStorageData(raw, decoder: decoder)
-            previousStorageSnapshot = StorageService.shared.captureSnapshot(for: raw.keys)
-            count += try StorageService.shared.importAllValidated(raw)
-        }
-
-        if let images = backup.momentsImages {
-            let restoreResult = try restoreMomentsImages(images)
-            count += restoreResult.count
-            previousMomentsBackupDir = restoreResult.backupDir
-            previousMomentsBackupEntries = restoreResult.backupEntries
-        }
-
-        let importSucceeded: Bool
+        var importSucceeded = false
         do {
+            if let raw = backup.storageData {
+                try validateStorageData(raw, decoder: decoder)
+                previousStorageSnapshot = StorageService.shared.captureSnapshot(for: raw.keys)
+                count += try StorageService.shared.importAllValidated(raw)
+            }
+
+            if let images = backup.momentsImages {
+                let restoreResult = try restoreMomentsImages(images)
+                count += restoreResult.count
+                previousMomentsBackupDir = restoreResult.backupDir
+                previousMomentsBackupEntries = restoreResult.backupEntries
+            }
+
             if let config = backup.apiConfig {
                 previousApiConfig = configStore.activeConfig
                 configStore.activeConfig = config
