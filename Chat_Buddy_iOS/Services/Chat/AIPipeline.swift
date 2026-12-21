@@ -170,8 +170,17 @@ enum AIPipeline {
     private static func buildContext(from messages: [ChatMessage]) -> [ChatMessage] {
         let visibleMessages = messages.filter { $0.role != .tool }
         if visibleMessages.count > compressionThreshold {
-            // Drop older messages to stay within a manageable context window
-            return Array(visibleMessages.suffix(compressedKeepCount))
+            let dropped = Array(visibleMessages.dropLast(compressedKeepCount))
+            let summaryLines = dropped.suffix(6).map { msg in
+                let roleLabel = msg.role == .user ? "User" : "Assistant"
+                let clipped = String(msg.content.prefix(120))
+                return "- \(roleLabel): \(clipped)"
+            }
+            let summaryMsg = ChatMessage(
+                role: .system,
+                content: "[Earlier conversation summary (\(dropped.count) messages)]\n" + summaryLines.joined(separator: "\n")
+            )
+            return [summaryMsg] + Array(visibleMessages.suffix(compressedKeepCount))
         }
         return Array(visibleMessages.suffix(maxContextMessages))
     }

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os.log
 import SwiftData
 
 /// Owns the `ModelContainer` lifecycle. SwiftData on iOS 17+ uses the
@@ -48,6 +49,7 @@ public enum ModelContainerFactory {
                     try migrateLegacyOutbox(accountId: accountId, from: legacy, to: destination)
                 } catch {
                     // Preserve destination cache if legacy outbox store cannot be opened or migrated.
+                    Logger.app(category: "ModelContainerFactory").warning("Legacy outbox migration skipped: \(error.localizedDescription)")
                 }
             }
         }

@@ -222,6 +222,7 @@ struct DataImporter {
 
             let imported = try fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: [.isSymbolicLinkKey])
             var movedNames = Set<String>()
+            var moveFailed = false
             for file in imported {
                 let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey])
                 if values?.isSymbolicLink == true { continue }
@@ -233,11 +234,11 @@ struct DataImporter {
                     try fileManager.moveItem(at: file, to: dest)
                     movedNames.insert(file.lastPathComponent)
                 } catch {
-                    hasUnsafeEntry = true
+                    moveFailed = true
                 }
             }
 
-            if !hasUnsafeEntry {
+            if !hasUnsafeEntry && !moveFailed {
                 for (name, backupURL) in existingBackupEntries where !movedNames.contains(name) {
                     try? fileManager.removeItem(at: backupURL)
                 }

@@ -106,8 +106,9 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
     }
 
     func testAIPipelineDigestIsDeterministicAndNonEmpty() {
-        let key = "chat-buddy:moments"
-        XCTAssertFalse(key.isEmpty)
-        XCTAssertTrue(StorageService.allowedImportKeys.contains("moments"))
+        let allowed = StorageService.allowedImportKeys
+        XCTAssertFalse(allowed.isEmpty)
+        XCTAssertTrue(allowed.contains("moments"))
+        XCTAssertTrue(allowed.contains("chatSessions"))
     }
 }

@@ -67,7 +67,7 @@ nonisolated final class StorageService {
 
     private let defaults: UserDefaults
     private let prefix = "chat-buddy:"
-    private let asyncQueueLock = NSLock()
+    private let asyncTasksLock = NSLock()
     private var pendingAsyncTasks: [String: Task<Void, Never>] = [:]
 
     init(defaults: UserDefaults = .standard) {
@@ -109,18 +109,22 @@ nonisolated final class StorageService {
         }
     }
 
-    /// Asynchronous save — encodes off the main thread for large payloads.
-    /// The caller should use this when persisting large collections (e.g. chatSessions).
+    /// Asynchronous save — encodes off the main thread for large payloads,
+    /// coalescing/cancelling prior in-flight writes for the same key.
     func setAsync<T: Codable>(_ key: String, value: T) {
         let fullKey = prefixedKey(key)
-        let defaultsRef = defaults
-        Task.detached(priority: .utility) {
+        let task = Task.detached(priority: .utility) {
             await withTaskCancellationHandler {
                 do {
                     let data = try Self.encoder.encode(value)
+                    try Task.checkCancellation()
+                    let keyName = fullKey
+                    let payload = data
                     await MainActor.run {
-                        defaultsRef.set(data, forKey: fullKey)
+                        UserDefaults.standard.set(payload, forKey: keyName)
                     }
+                } catch is CancellationError {
+                    Self.logger.debug("setAsync cancelled for key \"\(key)\"")
                 } catch {
                     Self.logger.error("Error encoding key \"\(key)\" async: \(error.localizedDescription)")
                 }
@@ -128,6 +132,11 @@ nonisolated final class StorageService {
                 Self.logger.debug("setAsync cancelled for key \"\(key)\"")
             }
         }
+        asyncTasksLock.lock()
+        let previous = pendingAsyncTasks[fullKey]
+        pendingAsyncTasks[fullKey] = task
+        asyncTasksLock.unlock()
+        previous?.cancel()
     }
 
     func remove(_ key: String) {
@@ -217,9 +226,4 @@ nonisolated final class StorageService {
     private func prefixedKey(_ key: String) -> String {
         key.hasPrefix(prefix) ? key : "\(prefix)\(key)"
     }
-}
-
-private final class UncheckedSendableBox<Value>: @unchecked Sendable {
-    let value: Value
-    init(_ value: Value) { self.value = value }
 }

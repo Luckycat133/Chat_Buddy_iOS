@@ -10,7 +10,6 @@ xcuserdata/
 *.xccheckout
 
 ## build state
-build/
 DerivedData/
 .DerivedData/
 
@@ -81,7 +80,6 @@ Temporary Items
 # Node / Web project
 node_modules/
 dist/
-build/
 .npm
 .env
 .env.local

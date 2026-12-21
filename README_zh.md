@@ -47,7 +47,7 @@
 3. 本项目完全使用标准的 iOS 原生框架，不需要繁杂的第三方依赖 (No CocoaPods / No SPM)。
 4. 选择 iOS 模拟器或真实设备，按下 `Cmd + R` 即可直接编译运行！
 
-Pull Request 会在 GitHub Actions 中使用 macOS 26 和 Xcode 26.5 自动构建并运行单元测试（`Chat_Buddy_iOSTests` 共 35 个测试文件，Round 4/5 重构前模拟器实测 296+ 项用例；此前 `v0.11.2` CI 基线为 26 个测试套件共 244 项测试）。
+Pull Request 会在 GitHub Actions 中使用 macOS 26 和 Xcode 26.5 自动构建并运行单元测试（`Chat_Buddy_iOSTests` 共 36 个测试文件与 3 个夹具文件，Round 4/5 重构前模拟器实测 296+ 项用例；此前 `v0.11.2` CI 基线为 26 个测试套件共 244 项测试）。
 
 ### 终端构建与测试
 
