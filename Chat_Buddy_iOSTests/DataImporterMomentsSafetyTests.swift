@@ -124,4 +124,44 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         XCTAssertFalse(digestA.isEmpty)
         XCTAssertEqual(digestA, digestB)
     }
+
+    func testLegacyImporterDeterministicWrapperParsing() throws {
+        let suiteName = "test-legacy-wrapper.\(UUID().uuidString)"
+        let suite = UserDefaults(suiteName: suiteName)!
+        suite.removePersistentDomain(forName: suiteName)
+        defer { suite.removePersistentDomain(forName: suiteName) }
+
+        let wrapper: [String: Any] = [
+            "sessions": [
+                ["id": "s1", "messages": [["text": "a"], ["text": "b"]]],
+                ["id": "s2", "history": [["text": "c"]]],
+            ]
+        ]
+        suite.set(try JSONSerialization.data(withJSONObject: wrapper), forKey: "chat-buddy:chatSessions")
+
+        let importer = LegacyImporter(defaults: suite)
+        let first = importer.snapshot()
+        let second = importer.snapshot()
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.conversations, 2)
+        XCTAssertEqual(first.messages, 3)
+    }
+
+    func testLegacyImporterIgnoresCorruptJSON() {
+        let suiteName = "test-legacy-corrupt.\(UUID().uuidString)"
+        let suite = UserDefaults(suiteName: suiteName)!
+        suite.removePersistentDomain(forName: suiteName)
+        defer { suite.removePersistentDomain(forName: suiteName) }
+
+        suite.set(Data("not-json".utf8), forKey: "chat-buddy:chatSessions")
+        suite.set(Data("{broken".utf8), forKey: "chat-buddy:moments")
+
+        let importer = LegacyImporter(defaults: suite)
+        let snap = importer.snapshot()
+        XCTAssertEqual(snap.conversations, 0)
+        XCTAssertEqual(snap.messages, 0)
+        XCTAssertEqual(snap.moments, 0)
+        XCTAssertTrue(importer.hasLegacyData)
+    }
 }
