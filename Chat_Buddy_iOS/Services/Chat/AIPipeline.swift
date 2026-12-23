@@ -47,7 +47,7 @@ enum AIPipeline {
         return cache
     }()
     private static let cacheLock = NSLock()
-    private static var lastCacheInvalidation: Date = Date()
+    private nonisolated(unsafe) static var lastCacheInvalidation: Date = Date()
     private static let cacheTTL: TimeInterval = 3600
 
     private static func cacheKeyComponents(for personaId: String, aiLanguageCode: String, intimacyLevel: Int, memoryBlockHash: String, ragContextHash: String) -> String {

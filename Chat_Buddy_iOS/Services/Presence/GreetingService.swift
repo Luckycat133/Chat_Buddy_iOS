@@ -59,7 +59,7 @@ enum GreetingService {
     /// Legacy key from before the storage-prefix fix — migrated on first load.
     private static let legacyCooldownKey = "chat-buddy:chat-buddy-greeting-cooldowns"
     private static let migrationLock = NSLock()
-    private static var migratedStoreScopes = Set<String>()
+    private nonisolated(unsafe) static var migratedStoreScopes = Set<String>()
 
     private static func migrationScope(for storage: StorageService) -> String {
         let storeIdentifier = String(describing: ObjectIdentifier(storage))
