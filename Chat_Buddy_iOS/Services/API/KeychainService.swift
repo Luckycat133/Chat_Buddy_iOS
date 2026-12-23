@@ -204,7 +204,7 @@ enum KeychainService {
         if let rawAccessible = attributes[kSecAttrAccessible] {
             let cfAccessible = rawAccessible as CFTypeRef
             if CFGetTypeID(cfAccessible) == CFStringGetTypeID() {
-                accessible = (cfAccessible as! CFString)
+                accessible = unsafeBitCast(cfAccessible, to: CFString.self)
             } else {
                 accessible = nil
             }
@@ -218,7 +218,7 @@ enum KeychainService {
         guard CFGetTypeID(cfValue) == SecAccessControlGetTypeID() else {
             return (nil, accessible)
         }
-        let accessControl = (cfValue as! SecAccessControl)
+        let accessControl = unsafeBitCast(cfValue, to: SecAccessControl.self)
         return (accessControl, accessible)
     }
 

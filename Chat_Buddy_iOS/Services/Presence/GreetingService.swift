@@ -58,6 +58,7 @@ enum GreetingService {
     private static let cooldownKey = "greetingCooldowns"
     /// Legacy key from before the storage-prefix fix — migrated on first load.
     private static let legacyCooldownKey = "chat-buddy:chat-buddy-greeting-cooldowns"
+    private static let migrationLock = NSLock()
     private static var migratedStoreScopes = Set<String>()
 
     private static func migrationScope(for storage: StorageService) -> String {
@@ -67,8 +68,12 @@ enum GreetingService {
 
     private static func migrateIfNeeded(storage: StorageService = .shared) {
         let scope = migrationScope(for: storage)
-        guard !migratedStoreScopes.contains(scope) else { return }
-        migratedStoreScopes.insert(scope)
+        let needsMigration = migrationLock.withLock { () -> Bool in
+            guard !migratedStoreScopes.contains(scope) else { return false }
+            migratedStoreScopes.insert(scope)
+            return true
+        }
+        guard needsMigration else { return }
         storage.migrate(legacyFullKey: legacyCooldownKey, to: cooldownKey)
     }
 
