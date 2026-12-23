@@ -32,14 +32,13 @@ enum SyncTombstoneBook {
         in context: ModelContext,
     ) throws -> (shouldIgnore: Bool, existing: CachedTombstone?) {
         let existing = try findActive(table: table, rowId: rowId, in: context)
-        if table == conversationsTable {
-            if let retired = try findActive(table: archiveReplayKey(rowId), rowId: rowId, in: context),
-               deletedAt < retired.deletedAt {
-                return (true, existing)
-            }
-            if let existing, deletedAt < existing.deletedAt {
-                return (true, existing)
-            }
+        if table == conversationsTable,
+           let retired = try findActive(table: archiveReplayKey(rowId), rowId: rowId, in: context),
+           deletedAt < retired.deletedAt {
+            return (true, existing)
+        }
+        if let existing, deletedAt < existing.deletedAt {
+            return (true, existing)
         }
         return (false, existing)
     }
@@ -66,6 +65,12 @@ enum SyncTombstoneBook {
 
     static func hasActive(table: String, rowId: String, in context: ModelContext) throws -> Bool {
         try findActive(table: table, rowId: rowId, in: context) != nil
+    }
+
+    static func clearActive(table: String, rowId: String, in context: ModelContext) throws {
+        for row in try matchingRows(table: table, rowId: rowId, in: context) {
+            context.delete(row)
+        }
     }
 
     static func findActive(table: String, rowId: String, in context: ModelContext) throws -> CachedTombstone? {
