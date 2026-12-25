@@ -1,4 +1,5 @@
 import Foundation
+import os.log
 
 enum ImportCompatibility {
     case fullyCompatible
@@ -22,6 +23,8 @@ protocol StoreReloading {
 
 struct DataImporter {
     static let minimumSupportedVersion = "0.1.0"
+
+    private static let logger = Logger.app(category: "DataImporter")
 
     private static let backupDecoder: JSONDecoder = {
         let decoder = JSONDecoder()
@@ -52,60 +55,201 @@ struct DataImporter {
 
         var count = 0
 
-        if let raw = backup.storageData {
-            try validateStorageData(raw, decoder: decoder)
-            count += try StorageService.shared.importAllValidated(raw)
-        }
+        var previousStorageSnapshot: [String: Data?]? = nil
+        var previousMomentsBackupDir: URL? = nil
+        var previousMomentsBackupEntries: [String: URL] = [:]
+        var previousApiConfig: APIConfig? = nil
+        var previousProfiles: [APIProfile]? = nil
+        var previousSettings: (
+            uiLanguage: AppLanguage,
+            aiLanguage: AILanguage,
+            themeMode: ThemeMode,
+            oledEnabled: Bool,
+            animationIntensity: AnimationIntensity,
+            hasCompletedOnboarding: Bool
+        )? = nil
 
-        if let images = backup.momentsImages {
-            count += try restoreMomentsImages(images)
-        }
-
-        if let config = backup.apiConfig {
-            configStore.activeConfig = config
-            // 如果备份中包含 API 密钥，也保存到 Keychain
-            if !config.apiKey.isEmpty {
-                try KeychainService.set(APIConfigStore.activeKeyKey, value: config.apiKey)
+        var importSucceeded = false
+        do {
+            let snapshotKeys = backupSnapshotKeys(for: backup)
+            if let raw = backup.storageData {
+                try validateStorageData(raw, decoder: decoder)
+                previousStorageSnapshot = StorageService.shared.captureSnapshot(for: snapshotKeys)
+                count += try StorageService.shared.importAllValidated(raw)
+            } else if !snapshotKeys.isEmpty {
+                previousStorageSnapshot = StorageService.shared.captureSnapshot(for: snapshotKeys)
             }
-            count += 1
-        }
 
-        if let profiles = backup.apiProfiles {
-            configStore.profiles = profiles
-            // 如果备份中包含 API 密钥，也保存到 Keychain
-            for profile in profiles {
-                if !profile.config.apiKey.isEmpty {
-                    try KeychainService.set(APIConfigStore.profileKeyKey(profile.id), value: profile.config.apiKey)
+            if let images = backup.momentsImages {
+                let restoreResult = try restoreMomentsImages(images)
+                count += restoreResult.count
+                previousMomentsBackupDir = restoreResult.backupDir
+                previousMomentsBackupEntries = restoreResult.backupEntries
+            }
+
+            if let config = backup.apiConfig {
+                previousApiConfig = configStore.activeConfig
+                configStore.activeConfig = config
+                // Sync Keychain state for active API key (including clearing when empty),
+                // restoring configStore.activeConfig if Keychain sync fails.
+                do {
+                    try syncKeychainValue(config.apiKey, forKey: APIConfigStore.activeKeyKey)
+                } catch {
+                    if let previousApiConfig {
+                        configStore.activeConfig = previousApiConfig
+                    }
+                    previousApiConfig = nil
+                    throw error
+                }
+                count += 1
+            }
+
+            if let profiles = backup.apiProfiles {
+                previousProfiles = configStore.profiles
+                configStore.profiles = profiles
+                // Sync Keychain state for profile API keys (including clearing when empty),
+                // tracking updated keys so a mid-loop failure can roll back only touched keys.
+                var syncedProfileIDs: [UUID] = []
+                do {
+                    for profile in profiles {
+                        try syncKeychainValue(profile.config.apiKey, forKey: APIConfigStore.profileKeyKey(profile.id))
+                        syncedProfileIDs.append(profile.id)
+                    }
+                } catch {
+                    let previousByID = Dictionary(uniqueKeysWithValues: (previousProfiles ?? []).map { ($0.id, $0) })
+                    var innerRollbackErrors: [String] = []
+                    for profileID in syncedProfileIDs.reversed() {
+                        do {
+                            try syncKeychainValue(previousByID[profileID]?.config.apiKey ?? "", forKey: APIConfigStore.profileKeyKey(profileID))
+                        } catch {
+                            let msg = "profile \(profileID) inner Keychain rollback failed: \(error.localizedDescription)"
+                            logger.error("\(msg, privacy: .public)")
+                            innerRollbackErrors.append(msg)
+                        }
+                    }
+                    if !innerRollbackErrors.isEmpty {
+                        throw DataImportError(
+                            message: "Profile Keychain sync failed (\(error.localizedDescription)); rollback errors: \(innerRollbackErrors.joined(separator: "; "))."
+                        )
+                    }
+                    throw error
+                }
+                count += profiles.count
+            }
+
+            if let settings = backup.settings {
+                previousSettings = (
+                    uiLanguage: localization.uiLanguage,
+                    aiLanguage: localization.aiLanguage,
+                    themeMode: themeManager.mode,
+                    oledEnabled: themeManager.oledEnabled,
+                    animationIntensity: themeManager.animationIntensity,
+                    hasCompletedOnboarding: appState.hasCompletedOnboarding
+                )
+                if let lang = settings["uiLanguage"], let appLang = AppLanguage(rawValue: lang) {
+                    localization.uiLanguage = appLang
+                    count += 1
+                }
+                if let aiLang = settings["aiLanguage"], let al = AILanguage(rawValue: aiLang) {
+                    localization.aiLanguage = al
+                    count += 1
+                }
+                if let mode = settings["themeMode"], let tm = ThemeMode(rawValue: mode) {
+                    themeManager.mode = tm
+                    count += 1
+                }
+                if let oled = settings["oledEnabled"] {
+                    themeManager.oledEnabled = oled == "true"
+                    count += 1
+                }
+                if let anim = settings["animationIntensity"], let ai = AnimationIntensity(rawValue: anim) {
+                    themeManager.animationIntensity = ai
+                    count += 1
+                }
+                if let completed = settings["hasCompletedOnboarding"] {
+                    appState.hasCompletedOnboarding = (completed == "true")
+                    count += 1
                 }
             }
-            count += profiles.count
+            importSucceeded = true
+        } catch {
+            var rollbackErrors: [String] = []
+            if let previousApiConfig {
+                configStore.activeConfig = previousApiConfig
+                do {
+                    try syncKeychainValue(previousApiConfig.apiKey, forKey: APIConfigStore.activeKeyKey)
+                } catch {
+                    let msg = "active Keychain restore failed: \(error.localizedDescription)"
+                    logger.error("\(msg, privacy: .public)")
+                    rollbackErrors.append(msg)
+                }
+            }
+            if let previousProfiles {
+                configStore.profiles = previousProfiles
+                let previousIDs = Set(previousProfiles.map(\.id))
+                if let importedProfiles = backup.apiProfiles {
+                    for importedProfile in importedProfiles where !previousIDs.contains(importedProfile.id) {
+                        do {
+                            try KeychainService.delete(APIConfigStore.profileKeyKey(importedProfile.id))
+                        } catch {
+                            let msg = "imported profile \(importedProfile.id) Keychain cleanup failed: \(error.localizedDescription)"
+                            logger.error("\(msg, privacy: .public)")
+                            rollbackErrors.append(msg)
+                        }
+                    }
+                }
+                for profile in previousProfiles {
+                    do {
+                        try syncKeychainValue(profile.config.apiKey, forKey: APIConfigStore.profileKeyKey(profile.id))
+                    } catch {
+                        let msg = "profile \(profile.id) Keychain restore failed: \(error.localizedDescription)"
+                        logger.error("\(msg, privacy: .public)")
+                        rollbackErrors.append(msg)
+                    }
+                }
+            }
+            if let previousSettings {
+                localization.uiLanguage = previousSettings.uiLanguage
+                localization.aiLanguage = previousSettings.aiLanguage
+                themeManager.mode = previousSettings.themeMode
+                themeManager.oledEnabled = previousSettings.oledEnabled
+                themeManager.animationIntensity = previousSettings.animationIntensity
+                appState.hasCompletedOnboarding = previousSettings.hasCompletedOnboarding
+            }
+            if let previousStorageSnapshot {
+                StorageService.shared.restoreSnapshot(previousStorageSnapshot)
+                let remainingMismatch = StorageService.shared.snapshotKeysMismatching(previousStorageSnapshot)
+                if !remainingMismatch.isEmpty {
+                    let msg = "Storage snapshot restore mismatch for keys: \(remainingMismatch.sorted().joined(separator: ", "))"
+                    logger.error("\(msg, privacy: .public)")
+                    rollbackErrors.append(msg)
+                }
+            }
+            if !previousMomentsBackupEntries.isEmpty {
+                do {
+                    try restoreMomentsBackup(entries: previousMomentsBackupEntries, backupDir: previousMomentsBackupDir)
+                } catch {
+                    let msg = "Moments backup restore failed: \(error.localizedDescription)"
+                    logger.error("\(msg, privacy: .public)")
+                    rollbackErrors.append(msg)
+                }
+            }
+            if !rollbackErrors.isEmpty {
+                for store in stores {
+                    store.reloadFromStorage()
+                }
+                throw DataImportError(
+                    message: "Import failed (\(error.localizedDescription)); rollback also encountered errors: \(rollbackErrors.joined(separator: "; "))."
+                )
+            }
+            for store in stores {
+                store.reloadFromStorage()
+            }
+            throw error
         }
 
-        if let settings = backup.settings {
-            if let lang = settings["uiLanguage"], let appLang = AppLanguage(rawValue: lang) {
-                localization.uiLanguage = appLang
-                count += 1
-            }
-            if let aiLang = settings["aiLanguage"], let al = AILanguage(rawValue: aiLang) {
-                localization.aiLanguage = al
-                count += 1
-            }
-            if let mode = settings["themeMode"], let tm = ThemeMode(rawValue: mode) {
-                themeManager.mode = tm
-                count += 1
-            }
-            if let oled = settings["oledEnabled"] {
-                themeManager.oledEnabled = oled == "true"
-                count += 1
-            }
-            if let anim = settings["animationIntensity"], let ai = AnimationIntensity(rawValue: anim) {
-                themeManager.animationIntensity = ai
-                count += 1
-            }
-            if let completed = settings["hasCompletedOnboarding"] {
-                appState.hasCompletedOnboarding = (completed == "true")
-                count += 1
-            }
+        if importSucceeded {
+            cleanupMomentsBackup(dir: previousMomentsBackupDir)
         }
 
         for store in stores {
@@ -118,6 +262,22 @@ struct DataImporter {
         // so no separate cache invalidation is needed here.
 
         return count
+    }
+
+    private static func backupSnapshotKeys(for backup: AppBackup) -> Set<String> {
+        var keys = Set(backup.storageData?.keys.map { $0 } ?? [])
+        if backup.momentsImages != nil { keys.insert("moments") }
+        if backup.apiConfig != nil { keys.insert("apiConfig") }
+        if backup.apiProfiles != nil { keys.insert("apiProfiles") }
+        return keys
+    }
+
+    private static func syncKeychainValue(_ value: String, forKey key: String) throws {
+        if !value.isEmpty {
+            try KeychainService.set(key, value: value)
+        } else {
+            try KeychainService.delete(key)
+        }
     }
 
     private static func validateStorageData(_ data: [String: Data], decoder: JSONDecoder) throws {
@@ -145,6 +305,12 @@ struct DataImporter {
                 _ = try decoder.decode(MomentsData.self, from: blob)
             case "personas.custom":
                 _ = try decoder.decode([Persona].self, from: blob)
+            case "stickers":
+                _ = try JSONSerialization.jsonObject(with: blob)
+            case "ragIndex":
+                _ = try JSONSerialization.jsonObject(with: blob)
+            case "greetingCooldowns":
+                _ = try JSONSerialization.jsonObject(with: blob)
             case "social", "backgrounds", "bookmarks", "drafts", "userProfile", "accentColor", "intimacy",
                  "friends.groups", "friends.meta", "knowledgeBase", "knowledgeGraph.custom":
                 _ = try JSONSerialization.jsonObject(with: blob)
@@ -154,21 +320,49 @@ struct DataImporter {
         }
     }
 
-    private static func restoreMomentsImages(_ images: [String: Data]) throws -> Int {
+    private struct MomentsRestoreResult {
+        let count: Int
+        let backupDir: URL?
+        let backupEntries: [String: URL]
+    }
+
+    private static func restoreMomentsImages(_ images: [String: Data]) throws -> MomentsRestoreResult {
         let fileManager = FileManager.default
         let directory = MomentsStore.momentsDirectory()
 
-        let tempDir = directory.appendingPathComponent("_import_tmp")
-        try? fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? fileManager.removeItem(at: tempDir) }
+        let tempDir = directory.appendingPathComponent("_import_tmp_\(UUID().uuidString)")
+        do {
+            try fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        } catch {
+            logger.error("Failed to create Moments temp dir: \(error.localizedDescription)")
+            throw DataImportError(message: "Failed to stage Moments images for import: \(error.localizedDescription)")
+        }
+        defer {
+            do {
+                try fileManager.removeItem(at: tempDir)
+            } catch {
+                logger.warning("Failed to remove Moments temp dir \(tempDir.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
 
+        var stagedTempFiles: [String: URL] = [:]
+        var rejectedEntries: [String] = []
         var count = 0
-        var hasUnsafeEntry = false
+        var hasWriteOrMoveFailure = false
         for (filename, data) in images {
             let safeName = URL(fileURLWithPath: filename).lastPathComponent
-            guard !safeName.isEmpty, safeName != ".", safeName != ".." else { continue }
+            guard !safeName.isEmpty, safeName != ".", safeName != ".." else {
+                rejectedEntries.append("\(filename): invalid filename")
+                continue
+            }
             if filename.contains("/") || filename.contains("\\") || filename == "." || filename == ".." {
-                hasUnsafeEntry = true
+                rejectedEntries.append("\(filename): path traversal rejected")
+                continue
+            }
+            let dest = directory.appendingPathComponent(safeName)
+            if let destValues = try? dest.resourceValues(forKeys: [.isSymbolicLinkKey]),
+               destValues.isSymbolicLink == true {
+                rejectedEntries.append("\(safeName): destination is symlink")
                 continue
             }
             let target = tempDir.appendingPathComponent(safeName)
@@ -181,47 +375,157 @@ struct DataImporter {
                 isSymlink = true
             }
             if isSymlink {
-                hasUnsafeEntry = true
-                try? fileManager.removeItem(at: target)
+                rejectedEntries.append("\(safeName): staging target is symlink")
                 continue
             }
             do {
                 try data.write(to: target, options: .atomic)
+                stagedTempFiles[safeName] = target
                 count += 1
             } catch {
-                hasUnsafeEntry = true
+                logger.error("Failed to stage Moments image \(safeName): \(error.localizedDescription)")
+                hasWriteOrMoveFailure = true
             }
         }
+        if !rejectedEntries.isEmpty {
+            let summary = rejectedEntries.sorted().joined(separator: "; ")
+            logger.warning("Rejected Moments backup entries: \(summary, privacy: .public)")
+            throw DataImportError(message: "Rejected invalid or symlinked Moments backup entries: \(summary)")
+        }
 
-        if count > 0 || images.isEmpty {
-            if !hasUnsafeEntry {
-                let existing = try fileManager.contentsOfDirectory(
-                    at: directory,
-                    includingPropertiesForKeys: nil,
-                    options: [.skipsHiddenFiles]
-                )
-                for file in existing where !file.hasDirectoryPath && file.lastPathComponent != "_import_tmp" {
-                    try? fileManager.removeItem(at: file)
-                }
-            }
-
-            let imported = try fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: [.isSymbolicLinkKey])
-            for file in imported {
-                let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey])
-                if values?.isSymbolicLink == true { continue }
-                let dest = directory.appendingPathComponent(file.lastPathComponent)
+        var existingBackupEntries: [String: URL] = [:]
+        var backupDir: URL? = nil
+        if !stagedTempFiles.isEmpty {
+            if !hasWriteOrMoveFailure {
+                let stagedDir = tempDir.deletingLastPathComponent().appendingPathComponent("_import_prev_\(UUID().uuidString)", isDirectory: true)
                 do {
-                    if fileManager.fileExists(atPath: dest.path) {
-                        try fileManager.removeItem(at: dest)
-                    }
-                    try fileManager.moveItem(at: file, to: dest)
+                    try fileManager.createDirectory(at: stagedDir, withIntermediateDirectories: true)
                 } catch {
-                    hasUnsafeEntry = true
+                    logger.error("Failed to create Moments backup dir: \(error.localizedDescription)")
+                    throw DataImportError(message: "Failed to back up existing Moments images: \(error.localizedDescription)")
                 }
+                backupDir = stagedDir
+                var stagedBackups: [String: URL] = [:]
+                let existing: [URL]
+                do {
+                    existing = try fileManager.contentsOfDirectory(
+                        at: directory,
+                        includingPropertiesForKeys: [.isSymbolicLinkKey],
+                        options: [.skipsHiddenFiles]
+                    )
+                } catch {
+                    logger.error("Failed to list existing Moments images: \(error.localizedDescription)")
+                    cleanupMomentsBackup(dir: stagedDir)
+                    throw DataImportError(message: "Failed to inspect existing Moments images: \(error.localizedDescription)")
+                }
+                let candidateFiles = existing.filter {
+                    !$0.hasDirectoryPath
+                    && !$0.lastPathComponent.hasPrefix("_import_tmp")
+                    && !$0.lastPathComponent.hasPrefix("_import_prev_")
+                    && ((try? $0.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true)
+                }
+                var backupErrors: [String] = []
+                for file in candidateFiles {
+                    let backupURL = stagedDir.appendingPathComponent(file.lastPathComponent)
+                    do {
+                        try fileManager.moveItem(at: file, to: backupURL)
+                        stagedBackups[file.lastPathComponent] = backupURL
+                    } catch {
+                        logger.error("Failed to back up Moments image \(file.lastPathComponent): \(error.localizedDescription)")
+                        backupErrors.append("\(file.lastPathComponent): \(error.localizedDescription)")
+                    }
+                }
+                if !backupErrors.isEmpty {
+                    for (name, backupURL) in stagedBackups {
+                        let dest = directory.appendingPathComponent(name)
+                        do {
+                            try fileManager.moveItem(at: backupURL, to: dest)
+                        } catch {
+                            logger.error("Failed to revert Moments backup entry \(name): \(error.localizedDescription)")
+                        }
+                    }
+                    cleanupMomentsBackup(dir: stagedDir)
+                    throw DataImportError(message: "Failed to back up Moments images: \(backupErrors.joined(separator: "; "))")
+                }
+                existingBackupEntries = stagedBackups
+
+                var movedNames = Set<String>()
+                var moveFailed = false
+                for (name, tempFile) in stagedTempFiles {
+                    let dest = directory.appendingPathComponent(name)
+                    do {
+                        if fileManager.fileExists(atPath: dest.path) {
+                            try fileManager.removeItem(at: dest)
+                        }
+                        try fileManager.moveItem(at: tempFile, to: dest)
+                        movedNames.insert(name)
+                    } catch {
+                        logger.error("Failed to move Moments image \(name) into place: \(error.localizedDescription)")
+                        moveFailed = true
+                    }
+                }
+
+                if moveFailed {
+                    for name in movedNames {
+                        do {
+                            try fileManager.removeItem(at: directory.appendingPathComponent(name))
+                        } catch {
+                            logger.error("Failed to clean up partially moved Moments image \(name): \(error.localizedDescription)")
+                        }
+                    }
+                    var rollbackNote = ""
+                    do {
+                        try restoreMomentsBackup(entries: existingBackupEntries, backupDir: backupDir)
+                    } catch {
+                        logger.error("Failed to restore Moments backup after move failure: \(error.localizedDescription)")
+                        rollbackNote = " Rollback also failed: \(error.localizedDescription)."
+                    }
+                    throw DataImportError(message: "Failed to restore Moments images atomically; rolled back previous images.\(rollbackNote)")
+                }
+            } else {
+                throw DataImportError(message: "Failed to stage Moments images for import (\(count) staged, writeOrMoveFailure=\(hasWriteOrMoveFailure)).")
             }
         }
 
-        return count
+        return MomentsRestoreResult(count: count, backupDir: backupDir, backupEntries: existingBackupEntries)
+    }
+
+    private static func restoreMomentsBackup(entries: [String: URL], backupDir: URL?) throws {
+        let fileManager = FileManager.default
+        let directory = MomentsStore.momentsDirectory()
+        var failures: [String] = []
+        for (name, backupURL) in entries {
+            let dest = directory.appendingPathComponent(name)
+            if !fileManager.fileExists(atPath: dest.path) {
+                do {
+                    try fileManager.moveItem(at: backupURL, to: dest)
+                } catch {
+                    logger.error("Failed to restore Moments backup \(name): \(error.localizedDescription)")
+                    failures.append("\(name): \(error.localizedDescription)")
+                }
+            } else {
+                do {
+                    try fileManager.removeItem(at: dest)
+                    try fileManager.moveItem(at: backupURL, to: dest)
+                } catch {
+                    logger.error("Failed to replace conflicting Moments file during backup restore \(name): \(error.localizedDescription)")
+                    failures.append("\(name): \(error.localizedDescription)")
+                }
+            }
+        }
+        cleanupMomentsBackup(dir: backupDir)
+        if !failures.isEmpty {
+            throw DataImportError(message: "Moments backup restore failed for: \(failures.joined(separator: "; "))")
+        }
+    }
+
+    private static func cleanupMomentsBackup(dir: URL?) {
+        guard let dir else { return }
+        do {
+            try FileManager.default.removeItem(at: dir)
+        } catch {
+            logger.warning("Failed to clean up Moments backup directory \(dir.lastPathComponent): \(error.localizedDescription)")
+        }
     }
 
     private static func checkCompatibility(_ backup: AppBackup) -> ImportCompatibility {
@@ -261,8 +565,16 @@ struct DataImporter {
     }
 
     private static func compareVersions(_ a: String, _ b: String) -> ComparisonResult {
-        let aParts = a.split(separator: ".").compactMap { Int($0) }
-        let bParts = b.split(separator: ".").compactMap { Int($0) }
+        func parseComponents(_ version: String) -> [Int] {
+            let core = version.split(separator: "-", maxSplits: 1).first.map(String.init) ?? version
+            let cleanCore = core.split(separator: "+", maxSplits: 1).first.map(String.init) ?? core
+            return cleanCore.split(separator: ".").map { part in
+                let digits = part.prefix(while: { $0.isNumber })
+                return Int(digits) ?? 0
+            }
+        }
+        let aParts = parseComponents(a)
+        let bParts = parseComponents(b)
         let maxLen = max(aParts.count, bParts.count)
         for i in 0..<maxLen {
             let aVal = i < aParts.count ? aParts[i] : 0

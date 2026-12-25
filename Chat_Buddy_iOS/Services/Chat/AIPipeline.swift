@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Core AI processing pipeline for a single user turn.
@@ -45,7 +46,9 @@ enum AIPipeline {
         cache.totalCostLimit = 2 * 1024 * 1024
         return cache
     }()
-    private static let cacheTimestampKey = "aipipeline_cache_timestamp"
+    private static let cacheLock = NSLock()
+    private nonisolated(unsafe) static var lastCacheInvalidation: Date = Date()
+    private static let cacheTTL: TimeInterval = 3600
 
     private static func cacheKeyComponents(for personaId: String, aiLanguageCode: String, intimacyLevel: Int, memoryBlockHash: String, ragContextHash: String) -> String {
         "\(personaId)|\(aiLanguageCode)|\(intimacyLevel)|\(memoryBlockHash)|\(ragContextHash)"
@@ -53,21 +56,17 @@ enum AIPipeline {
 
     private static func hashString(_ str: String) -> String {
         guard !str.isEmpty else { return "" }
-        var hasher = Hasher()
-        hasher.combine(str)
-        return String(hasher.finalize())
+        let digest = SHA256.hash(data: Data(str.utf8))
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func invalidateCacheIfNeeded() {
-        let calendar = Calendar.current
         let now = Date()
-        let lastInvalidation = UserDefaults.standard.object(forKey: cacheTimestampKey) as? Date
-
-        if let last = lastInvalidation, let hourDiff = calendar.dateComponents([.hour], from: last, to: now).hour, hourDiff >= 1 {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if now.timeIntervalSince(lastCacheInvalidation) >= cacheTTL {
             systemPromptCache.removeAllObjects()
-            UserDefaults.standard.set(now, forKey: cacheTimestampKey)
-        } else if lastInvalidation == nil {
-            UserDefaults.standard.set(now, forKey: cacheTimestampKey)
+            lastCacheInvalidation = now
         }
     }
 
@@ -171,8 +170,17 @@ enum AIPipeline {
     private static func buildContext(from messages: [ChatMessage]) -> [ChatMessage] {
         let visibleMessages = messages.filter { $0.role != .tool }
         if visibleMessages.count > compressionThreshold {
-            // Drop older messages to stay within a manageable context window
-            return Array(visibleMessages.suffix(compressedKeepCount))
+            let dropped = Array(visibleMessages.dropLast(compressedKeepCount))
+            let summaryLines = dropped.suffix(6).map { msg in
+                let roleLabel = msg.role == .user ? "User" : "Assistant"
+                let clipped = String(msg.content.prefix(120))
+                return "- \(roleLabel): \(clipped)"
+            }
+            let summaryMsg = ChatMessage(
+                role: .system,
+                content: "[Earlier conversation summary (\(dropped.count) messages)]\n" + summaryLines.joined(separator: "\n")
+            )
+            return [summaryMsg] + Array(visibleMessages.suffix(compressedKeepCount))
         }
         return Array(visibleMessages.suffix(maxContextMessages))
     }

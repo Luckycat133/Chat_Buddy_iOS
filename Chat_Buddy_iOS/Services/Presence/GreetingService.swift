@@ -58,22 +58,33 @@ enum GreetingService {
     private static let cooldownKey = "greetingCooldowns"
     /// Legacy key from before the storage-prefix fix — migrated on first load.
     private static let legacyCooldownKey = "chat-buddy:chat-buddy-greeting-cooldowns"
-    private static var didMigrate = false
+    private static let migrationLock = NSLock()
+    private nonisolated(unsafe) static var migratedStoreScopes = Set<String>()
 
-    private static func migrateIfNeeded() {
-        guard !didMigrate else { return }
-        didMigrate = true
-        StorageService.shared.migrate(legacyFullKey: legacyCooldownKey, to: cooldownKey)
+    private static func migrationScope(for storage: StorageService) -> String {
+        let storeIdentifier = String(describing: ObjectIdentifier(storage))
+        return "\(storeIdentifier)|\(legacyCooldownKey)->\(cooldownKey)"
     }
 
-    private static func loadCooldowns() -> Cooldowns {
-        migrateIfNeeded()
-        return StorageService.shared.get(cooldownKey, default: Cooldowns())
+    private static func migrateIfNeeded(storage: StorageService = .shared) {
+        let scope = migrationScope(for: storage)
+        let needsMigration = migrationLock.withLock { () -> Bool in
+            guard !migratedStoreScopes.contains(scope) else { return false }
+            migratedStoreScopes.insert(scope)
+            return true
+        }
+        guard needsMigration else { return }
+        storage.migrate(legacyFullKey: legacyCooldownKey, to: cooldownKey)
     }
 
-    private static func saveCooldowns(_ c: Cooldowns) {
-        migrateIfNeeded()
-        StorageService.shared.set(cooldownKey, value: c)
+    private static func loadCooldowns(storage: StorageService = .shared) -> Cooldowns {
+        migrateIfNeeded(storage: storage)
+        return storage.get(cooldownKey, default: Cooldowns())
+    }
+
+    private static func saveCooldowns(_ c: Cooldowns, storage: StorageService = .shared) {
+        migrateIfNeeded(storage: storage)
+        storage.set(cooldownKey, value: c)
     }
 
     // MARK: - Public API

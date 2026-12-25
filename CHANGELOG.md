@@ -15,19 +15,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Preserve active navigation/route state across sync and lifecycle transitions without resetting user context.
 - Cancel in-flight reconnect tasks on disconnect/teardown and generation changes so stale sockets cannot reschedule reconnects.
 - Cap HTTP error response body reads in `HTTPClient` to prevent unbounded memory growth on large error payloads.
+- Preserve Keychain accessibility attributes and log read failures during `errSecParam` / `errSecInvalidItemRef` rollback (aborting on unreadable legacy store errors and refusing biometric-downgrade rollbacks).
+- Stage existing Moments images in a per-UUID temporary backup before replacement and roll back on import failure (skipping wipe when unsafe/malformed filenames are present).
+- Deduplicate `OutboxMutation` rows during `ModelContainerFactory.migrateLegacyOutbox` while preserving conflict checks and safely skipping unreadable legacy stores.
+- Load and downsample Moments feed images off the main actor via `AsyncMomentPhotoView` and `CGImageSource` with size-scoped cache keys.
+- Split large views, entry points, and SSE clients into `+Extension.swift` files and synchronize `Localizable.xcstrings` localization entries.
+- Guard `CloudAppState.establishSession` and `endSession` generation transitions and distinguish skipped cache erasure from cleanup failures.
 
 ## [0.11.9] - 2026-12-02
 
+### Fixed
 - Share JSON payload encoding across realtime, sync and requests to preserve nested values without a runtime crash or double encoding. Guard reconnect callbacks by connection generation; heartbeat failure reconnects with backoff and old sockets cannot close a replacement.
 
 ## [0.11.8] - 2026-12-02
 
+### Fixed
 - Keep reads of the realtime resume cursor under the same lock as writes, reject replay of the seeded cursor itself, and use constant-time circular eviction for the bounded recent-event set.
 
 ---
 
 ## [0.11.7] - 2026-11-28
 
+### Added
 - Preview rebuilding same-account server-retained private chats and reconcile restored author IDs and reply links from read-only server pages. Unsupported chats remain unchanged; a failed read or a newer tombstone is not cleared. Failed or interrupted readback can be retried after restarting, without re-submitting the confirmation.
 
 ---
@@ -557,7 +566,7 @@ Performed a full implementation audit across all completed phases. The following
 - `String+Interpolation.swift` — `String.interpolating(_:)` extension
 
 #### T02 — Core Architecture & API Layer
-- `APIConfig` — Codable model: `baseURL`, `apiKey`, `model`, `temperature`, `timeout`, `maxRetries`
+- `APIConfig` — Codable model (`baseURL`, `model`, `temperature`, `timeout`, `maxRetries`; `apiKey` is managed via Keychain rather than serialized in `CodingKeys`)
 - `APIClient` — `actor` with URLSession async/await, exponential backoff retry (429 + 5xx)
 - `AIClient.shared` — singleton for OpenAI-compatible `/chat/completions`
 - `APIConfigStore` — `@Observable` store with profile CRUD, persisted to UserDefaults

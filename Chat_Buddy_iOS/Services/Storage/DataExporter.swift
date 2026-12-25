@@ -16,10 +16,33 @@ struct AppBackup: Codable {
 struct DataExporter {
     private static let logger = Logger.app(category: "DataExporter")
 
+    private static let excludedStorageKeys: Set<String> = ["apiConfig", "apiProfiles"]
+
     static func exportAll(configStore: APIConfigStore, includeSensitiveData: Bool = false) -> AppBackup {
+        buildBackup(
+            configStore: configStore,
+            includeSensitiveData: includeSensitiveData,
+            storageData: StorageService.shared.exportAll().filter { !excludedStorageKeys.contains($0.key) }
+        )
+    }
+
+    static func exportAllAsync(configStore: APIConfigStore, includeSensitiveData: Bool = false) async -> AppBackup {
+        let exported = await StorageService.shared.exportAllAsync()
+        return buildBackup(
+            configStore: configStore,
+            includeSensitiveData: includeSensitiveData,
+            storageData: exported.filter { !excludedStorageKeys.contains($0.key) }
+        )
+    }
+
+    private static func buildBackup(
+        configStore: APIConfigStore,
+        includeSensitiveData: Bool,
+        storageData: [String: Data]
+    ) -> AppBackup {
         var sanitizedConfig: APIConfig?
         var sanitizedProfiles: [APIProfile]?
-        
+
         if includeSensitiveData {
             sanitizedConfig = configStore.activeConfig
             sanitizedProfiles = configStore.profiles
@@ -27,11 +50,11 @@ struct DataExporter {
             sanitizedConfig = configStore.activeConfig.withoutApiKey
             sanitizedProfiles = configStore.profiles.map { $0.withoutApiKey }
         }
-        
+
         return AppBackup(
             version: AppConstants.appVersion,
             exportDate: Date(),
-            storageData: StorageService.shared.exportAll().filter { !$0.key.contains("apiConfig") && !$0.key.contains("apiProfiles") },
+            storageData: storageData,
             momentsImages: exportMomentsImages(),
             apiConfig: sanitizedConfig,
             apiProfiles: sanitizedProfiles,
@@ -41,6 +64,11 @@ struct DataExporter {
 
     static func exportToData(configStore: APIConfigStore, includeSensitiveData: Bool = false) throws -> Data {
         let backup = exportAll(configStore: configStore, includeSensitiveData: includeSensitiveData)
+        return try JSONEncoder.iso8601Sorted.encode(backup)
+    }
+
+    static func exportToDataAsync(configStore: APIConfigStore, includeSensitiveData: Bool = false) async throws -> Data {
+        let backup = await exportAllAsync(configStore: configStore, includeSensitiveData: includeSensitiveData)
         return try JSONEncoder.iso8601Sorted.encode(backup)
     }
 
@@ -76,7 +104,22 @@ struct DataExporter {
         }
 
         var result: [String: Data] = [:]
-        for url in urls where !url.hasDirectoryPath {
+        let resourceKeys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        for url in urls {
+            let values: URLResourceValues
+            do {
+                values = try url.resourceValues(forKeys: resourceKeys)
+            } catch {
+                logger.warning("Skipping moments entry \(url.lastPathComponent): could not read resource values (\(error.localizedDescription))")
+                continue
+            }
+            if values.isSymbolicLink == true {
+                logger.warning("Skipping moments symlink entry \(url.lastPathComponent)")
+                continue
+            }
+            guard values.isRegularFile == true else {
+                continue
+            }
             do {
                 let data = try Data(contentsOf: url, options: .mappedIfSafe)
                 result[url.lastPathComponent] = data

@@ -57,11 +57,13 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         try Data("sentinel".utf8).write(to: outsideTarget)
         defer { try? fm.removeItem(at: outsideTarget) }
 
-        let tempDir = dir.appendingPathComponent("_import_tmp")
-        try? fm.removeItem(at: tempDir)
-        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        let preSymlink = tempDir.appendingPathComponent("linked.jpg")
+        let existingTmpDirs = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("_import_tmp_") }
+        for d in existingTmpDirs { try? fm.removeItem(at: d) }
+        let preSymlink = dir.appendingPathComponent("linked.jpg")
+        try? fm.removeItem(at: preSymlink)
         try fm.createSymbolicLink(at: preSymlink, withDestinationURL: outsideTarget)
+        createdImageURLs.append(preSymlink)
 
         let backup = AppBackup(
             version: AppConstants.appVersion,
@@ -83,25 +85,83 @@ final class DataImporterMomentsSafetyTests: XCTestCase {
         let accentColorManager = AccentColorManager()
         let appState = AppState()
 
-        let importedCount = try DataImporter.importBackup(
-            from: payload,
-            configStore: configStore,
-            localization: localization,
-            themeManager: themeManager,
-            accentColorManager: accentColorManager,
-            appState: appState,
-            stores: []
+        XCTAssertThrowsError(
+            try DataImporter.importBackup(
+                from: payload,
+                configStore: configStore,
+                localization: localization,
+                themeManager: themeManager,
+                accentColorManager: accentColorManager,
+                appState: appState,
+                stores: []
+            )
         )
-
-        XCTAssertEqual(importedCount, 1)
-        XCTAssertFalse(fm.fileExists(atPath: tempDir.path), "_import_tmp should be removed after import")
+        // `restoreMomentsImages` uses a unique `_import_tmp_<UUID>` staging directory;
+        // verify no `_import_tmp` staging artifacts remain after import completes.
+        let remainingTmp = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("_import_tmp") }
+        XCTAssertTrue(remainingTmp.isEmpty, "_import_tmp* should be removed after import")
         XCTAssertTrue(fm.fileExists(atPath: outsideTarget.path))
         XCTAssertEqual(try Data(contentsOf: outsideTarget), Data("sentinel".utf8))
 
+        let restoredLinked = dir.appendingPathComponent("linked.jpg")
+        createdImageURLs.append(restoredLinked)
         let restoredValid = dir.appendingPathComponent("valid.jpg")
         createdImageURLs.append(restoredValid)
-        XCTAssertTrue(fm.fileExists(atPath: restoredValid.path))
-        XCTAssertEqual(try Data(contentsOf: restoredValid), Data("new-image".utf8))
+        XCTAssertFalse(fm.fileExists(atPath: restoredValid.path))
         XCTAssertTrue(fm.fileExists(atPath: existingURL.path))
+    }
+
+    func testAllowedImportKeysDigestIsDeterministicAndNonEmpty() {
+        let allowed = StorageService.allowedImportKeys
+        XCTAssertFalse(allowed.isEmpty)
+        XCTAssertTrue(allowed.contains("moments"))
+        XCTAssertTrue(allowed.contains("chatSessions"))
+
+        let sortedKeys = allowed.sorted()
+        let digestA = sortedKeys.joined(separator: "|").data(using: .utf8)!
+        let digestB = allowed.sorted().joined(separator: "|").data(using: .utf8)!
+        XCTAssertFalse(digestA.isEmpty)
+        XCTAssertEqual(digestA, digestB)
+    }
+
+    func testLegacyImporterDeterministicWrapperParsing() throws {
+        let suiteName = "test-legacy-wrapper.\(UUID().uuidString)"
+        let suite = UserDefaults(suiteName: suiteName)!
+        suite.removePersistentDomain(forName: suiteName)
+        defer { suite.removePersistentDomain(forName: suiteName) }
+
+        let wrapper: [String: Any] = [
+            "sessions": [
+                ["id": "s1", "messages": [["text": "a"], ["text": "b"]]],
+                ["id": "s2", "history": [["text": "c"]]],
+            ]
+        ]
+        suite.set(try JSONSerialization.data(withJSONObject: wrapper), forKey: "chat-buddy:chatSessions")
+
+        let importer = LegacyImporter(defaults: suite)
+        let first = importer.snapshot()
+        let second = importer.snapshot()
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.conversations, 2)
+        XCTAssertEqual(first.messages, 3)
+    }
+
+    func testLegacyImporterIgnoresCorruptJSON() {
+        let suiteName = "test-legacy-corrupt.\(UUID().uuidString)"
+        let suite = UserDefaults(suiteName: suiteName)!
+        suite.removePersistentDomain(forName: suiteName)
+        defer { suite.removePersistentDomain(forName: suiteName) }
+
+        suite.set(Data("not-json".utf8), forKey: "chat-buddy:chatSessions")
+        suite.set(Data("{broken".utf8), forKey: "chat-buddy:moments")
+
+        let importer = LegacyImporter(defaults: suite)
+        let snap = importer.snapshot()
+        XCTAssertEqual(snap.conversations, 0)
+        XCTAssertEqual(snap.messages, 0)
+        XCTAssertEqual(snap.moments, 0)
+        XCTAssertTrue(importer.hasLegacyData)
     }
 }

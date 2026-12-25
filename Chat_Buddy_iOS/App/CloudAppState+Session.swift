@@ -9,13 +9,13 @@ extension CloudAppState {
         guard !changingSession, accountDeletion != .submitting, !accountId.isEmpty else {
             throw CancellationError()
         }
-        let nextContainer = try makeAccountContainer(accountId)
         changingSession = true
         defer {
             if changingSession {
                 changingSession = false
             }
         }
+        let nextContainer = try makeAccountContainer(accountId)
         do {
             let next = CloudAccountScope(
                 accountId: accountId,
@@ -25,13 +25,13 @@ extension CloudAppState {
                 urlSession: urlSession,
             )
             let previous = scope
-            previous.lifetime.end()
             stage = .loading
             clearAccountPresentation()
             errorMessage = nil
             accountDeletion = .idle
             if enablePush, previous.accountId != nil { await push.unregister() }
             await previous.stop()
+            previous.lifetime.end()
             if let tokens {
                 await auth.update(tokens: tokens)
                 if let appleSubject {
@@ -52,12 +52,10 @@ extension CloudAppState {
                     await self?.onSessionRevoked(lifetime: lifetime)
                 },
             )
-            changingSession = false
             await runInitialSync()
         } catch {
             stage = .unauthenticated
             errorMessage = error.localizedDescription
-            changingSession = false
             throw error
         }
     }
@@ -110,33 +108,53 @@ extension CloudAppState {
     func endSession(eraseCache: Bool) async -> Bool {
         changingSession = true
         defer { changingSession = false }
-        syncTask?.cancel()
-        syncTask = nil
         let previous = scope
-        previous.lifetime.end()
+        let expectedGeneration = sessionGeneration
         stage = .loading
         clearAccountPresentation()
+        accountDeletion = .idle
         await previous.realtime.disconnect()
         await previous.stop()
+        previous.lifetime.end()
         if enablePush { await push.unregister() }
         var cleared = await auth.clear()
-        scope = CloudAccountScope(
-            accountId: nil,
-            container: unauthenticatedContainer,
-            environment: environment,
-            auth: auth,
-            urlSession: urlSession,
-        )
+        var skippedCacheEraseDueToGeneration = false
         if eraseCache {
-            do {
-                try previous.container.erase()
-            } catch {
-                cleared = false
-                logger.error("account cache erase failed")
+            // Only skip cache erase if a *different* session transition replaced the
+            // active generation while tearing down (clearAccountPresentation() above
+            // intentionally rotates sessionGeneration once for this endSession call).
+            let generationStillValid = sessionGeneration == expectedGeneration || changingSession
+            if generationStillValid {
+                do {
+                    try previous.container.erase()
+                } catch {
+                    cleared = false
+                    logger.error("account cache erase failed")
+                }
+            } else {
+                skippedCacheEraseDueToGeneration = true
+                logger.warning("skipped account cache erase due to stale session generation")
             }
         }
-        stage = .unauthenticated
-        if !cleared { errorMessage = "cloud_account_cleanup_failed" }
-        return cleared
+        if sessionGeneration == expectedGeneration || changingSession {
+            scope = CloudAccountScope(
+                accountId: nil,
+                container: unauthenticatedContainer,
+                environment: environment,
+                auth: auth,
+                urlSession: urlSession,
+            )
+            stage = .unauthenticated
+            if skippedCacheEraseDueToGeneration {
+                errorMessage = "cloud_account_cache_erase_skipped"
+                logger.warning("endSession skipped cache erase due to stale session generation (cleared=\(cleared))")
+            } else if !cleared {
+                errorMessage = "cloud_account_cleanup_failed"
+                logger.warning("endSession completed with incomplete cleanup (eraseCache=\(eraseCache))")
+            }
+        } else {
+            logger.notice("skipped stale endSession scope/stage reset after session transition")
+        }
+        return cleared && !skippedCacheEraseDueToGeneration
     }
 }

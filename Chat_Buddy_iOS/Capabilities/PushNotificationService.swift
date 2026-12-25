@@ -47,7 +47,7 @@ public final class PushNotificationService: NSObject, UNUserNotificationCenterDe
             guard granted, shouldRegister() else { return }
             UIApplication.shared.registerForRemoteNotifications()
         } catch {
-            logger.notice("push authorization failed: \(String(describing: error), privacy: .public)")
+            logger.notice("push authorization failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -69,7 +69,7 @@ public final class PushNotificationService: NSObject, UNUserNotificationCenterDe
                 as: RegisterDeviceWireResponse.self,
             )
         } catch {
-            logger.notice("device token registration failed: \(String(describing: error), privacy: .public)")
+            logger.notice("device token registration failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 

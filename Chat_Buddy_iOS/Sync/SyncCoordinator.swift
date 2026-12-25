@@ -136,7 +136,11 @@ public actor SyncCoordinator {
             }
         }
         if !completedAllPages {
-            throw URLError(.cannotParseResponse)
+            throw NSError(
+                domain: "com.chatbuddy.ios.sync",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Sync exceeded maximum page limit (\(maxPages))."]
+            )
         }
     }
 
@@ -163,7 +167,7 @@ public actor SyncCoordinator {
                 )
                 if !result.reconciledIdempotencyKeys.isEmpty {
                     for entry in pendingEntries where result.reconciledIdempotencyKeys.contains(entry.idempotencyKey) {
-                        self.outbox.markAccepted(id: entry.id)
+                        try self.outbox.markAccepted(id: entry.id)
                     }
                 }
                 self.cursorStore.writeCursor(accountId: accountId, cursor: envelope.cursor)

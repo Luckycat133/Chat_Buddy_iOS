@@ -255,4 +255,34 @@ final class StorageServiceTests: XCTestCase {
         let regular = defaults.string(forKey: "regularKey")
         XCTAssertEqual(regular, "nonChatBuddy")
     }
+
+    // MARK: - Migration & Snapshot
+
+    func testMigrateIsIdempotentWhenLegacyKeyMissing() {
+        XCTAssertFalse(storage.migrate(legacyFullKey: "chat-buddy:missing-legacy", to: "stickers"))
+        let loaded: [String]? = storage.get("stickers")
+        XCTAssertNil(loaded)
+    }
+
+    func testMigrateMovesPayloadAndRemovesLegacyKey() {
+        let payload = try! JSONEncoder().encode(["sticker-1"])
+        defaults.set(payload, forKey: "chat-buddy:legacy-stickers")
+        XCTAssertTrue(storage.migrate(legacyFullKey: "chat-buddy:legacy-stickers", to: "stickers"))
+        XCTAssertNil(defaults.data(forKey: "chat-buddy:legacy-stickers"))
+        let loaded: [String]? = storage.get("stickers")
+        XCTAssertEqual(loaded, ["sticker-1"])
+    }
+
+    func testCaptureAndRestoreSnapshot() {
+        storage.set("bookmarks", value: ["initial"])
+        let snapshot = storage.captureSnapshot(for: ["bookmarks", "drafts"])
+        storage.set("bookmarks", value: ["mutated"])
+        storage.set("drafts", value: ["temp"])
+        storage.restoreSnapshot(snapshot)
+        XCTAssertTrue(storage.snapshotKeysMismatching(snapshot).isEmpty)
+        let bookmarks: [String]? = storage.get("bookmarks")
+        XCTAssertEqual(bookmarks, ["initial"])
+        let drafts: [String]? = storage.get("drafts")
+        XCTAssertNil(drafts)
+    }
 }

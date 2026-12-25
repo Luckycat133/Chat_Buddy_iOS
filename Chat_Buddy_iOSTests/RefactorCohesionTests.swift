@@ -329,8 +329,9 @@ final class RefactorCohesionTests: XCTestCase {
         do {
             try await coordinator.runSync(accountId: accountId, maxPages: 2)
             XCTFail("Runaway hasMore pages past maxPages must fail closed")
-        } catch let error as URLError {
-            XCTAssertEqual(error.code, .cannotParseResponse)
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "com.chatbuddy.ios.sync")
+            XCTAssertEqual(error.code, 1)
         }
     }
 

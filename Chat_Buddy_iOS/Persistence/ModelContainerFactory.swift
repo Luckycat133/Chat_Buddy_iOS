@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os.log
 import SwiftData
 
 /// Owns the `ModelContainer` lifecycle. SwiftData on iOS 17+ uses the
@@ -31,18 +32,25 @@ public enum ModelContainerFactory {
             .map { String(format: "%02x", $0) }.joined()
         let directory = root.appendingPathComponent(key, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let storeURL = directory.appendingPathComponent("cache.store")
         let config = ModelConfiguration(
             "AccountCache",
             schema: schema,
-            url: directory.appendingPathComponent("cache.store"),
+            url: storeURL,
             cloudKitDatabase: .none,
         )
         let destination = try ModelContainer(for: schema, configurations: [config])
         if storageRoot == nil {
             let previous = ModelConfiguration("ChatBuddyCloudCache", schema: schema)
-            if FileManager.default.fileExists(atPath: previous.url.path) {
-                let legacy = try ModelContainer(for: schema, configurations: [previous])
-                try migrateLegacyOutbox(accountId: accountId, from: legacy, to: destination)
+            if previous.url.standardizedFileURL != storeURL.standardizedFileURL,
+               FileManager.default.fileExists(atPath: previous.url.path) {
+                do {
+                    let legacy = try ModelContainer(for: schema, configurations: [previous])
+                    try migrateLegacyOutbox(accountId: accountId, from: legacy, to: destination)
+                } catch {
+                    // Preserve destination cache if legacy outbox store cannot be opened or migrated.
+                    Logger.app(category: "ModelContainerFactory").warning("Legacy outbox migration skipped: \(error.localizedDescription)")
+                }
             }
         }
         return destination
@@ -57,12 +65,31 @@ public enum ModelContainerFactory {
         let descriptor = FetchDescriptor<OutboxMutation>(predicate: #Predicate { $0.accountId == accountId })
         let pending = try source.fetch(descriptor)
         guard !pending.isEmpty else { return }
-        let existing = Dictionary(uniqueKeysWithValues: try target.fetch(descriptor).map { ($0.id, $0) })
+        let existingRows = try target.fetch(descriptor)
+        var existing: [String: OutboxMutation] = [:]
+        existing.reserveCapacity(existingRows.count)
+        for row in existingRows {
+            if let prior = existing[row.id] {
+                guard prior.idempotencyKey == row.idempotencyKey, prior.method == row.method,
+                      prior.path == row.path, prior.bodyData == row.bodyData
+                else { throw CocoaError(.fileWriteFileExists) }
+                continue
+            }
+            existing[row.id] = row
+        }
+        var skippedConflicts = 0
+        var insertedCount = 0
         for row in pending {
             if let saved = existing[row.id] {
                 guard saved.idempotencyKey == row.idempotencyKey, saved.method == row.method,
                       saved.path == row.path, saved.bodyData == row.bodyData
-                else { throw CocoaError(.fileWriteFileExists) }
+                else {
+                    skippedConflicts += 1
+                    Logger.app(category: "ModelContainerFactory").warning(
+                        "Skipping conflicting legacy outbox row id=\(row.id, privacy: .public) for account=\(accountId, privacy: .public)"
+                    )
+                    continue
+                }
                 continue
             }
             target.insert(OutboxMutation(
@@ -70,10 +97,26 @@ public enum ModelContainerFactory {
                 method: row.method, path: row.path, bodyData: row.bodyData, state: row.state,
                 attempts: row.attempts, lastError: row.lastError, createdAt: row.createdAt, updatedAt: row.updatedAt,
             ))
+            existing[row.id] = row
+            insertedCount += 1
         }
-        try target.save()
-        for row in pending { source.delete(row) }
-        try source.save()
+        if insertedCount > 0 || skippedConflicts > 0 {
+            try target.save()
+        }
+        if skippedConflicts == 0 {
+            for row in pending { source.delete(row) }
+            do {
+                try source.save()
+            } catch {
+                Logger.app(category: "ModelContainerFactory").warning(
+                    "Legacy outbox source cleanup failed after destination save: \(error.localizedDescription)"
+                )
+            }
+        } else {
+            Logger.app(category: "ModelContainerFactory").warning(
+                "Preserving legacy outbox source due to \(skippedConflicts) conflicting row(s) for account=\(accountId, privacy: .public)"
+            )
+        }
     }
 
     static func makeDeviceSettings() throws -> ModelContainer {

@@ -143,8 +143,13 @@ enum RAGService {
     // MARK: - Keyword Extraction
 
     private static let keywordPattern = "[a-z0-9一-鿿]+"
-    private nonisolated(unsafe) static let keywordRegex: NSRegularExpression? =
-        try? NSRegularExpression(pattern: keywordPattern)
+    private static let keywordRegex: NSRegularExpression? = {
+        do {
+            return try NSRegularExpression(pattern: keywordPattern)
+        } catch {
+            return nil
+        }
+    }()
 
     /// TF-based keyword extraction: tokenize, remove stop words, return top-N by frequency.
     static func extractKeywords(_ text: String, topN: Int = 20) -> [String] {

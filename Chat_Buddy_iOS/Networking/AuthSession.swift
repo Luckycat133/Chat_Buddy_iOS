@@ -76,12 +76,14 @@ public actor AuthSession {
     }
 
     public func currentRefreshToken() async -> String? {
+        guard reloadAllowed else { return nil }
         // Load-from-Keychain first when the cache is cold. The former
         // `cachedRefreshToken ?? (await load()).refresh` placed `await`
         // inside an autoclosure, which is a type error.
         if cachedRefreshToken == nil {
             load()
         }
+        guard reloadAllowed else { return nil }
         return cachedRefreshToken
     }
     public func currentActorId() async -> String? { cachedActorId }
@@ -308,6 +310,9 @@ public nonisolated final class KeychainStore: @unchecked Sendable {
     public init(serviceName: String = "com.chatbuddy.ios") {
         self.serviceName = serviceName
     }
+
+    /// Effective service name for callers that omit an explicit service override.
+    var effectiveServiceName: String { serviceName }
 
     public nonisolated enum KeychainError: Error, Sendable {
         case unhandled(OSStatus)

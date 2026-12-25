@@ -79,6 +79,7 @@ public final class CloudAppState: ObservableObject {
     /// (isolated deinit + release from an async frame = double free).
     nonisolated deinit {}
 
+    @MainActor
     public convenience init(
         environment: AppEnvironment = .resolve(),
         container: ModelContainer? = nil,
@@ -181,11 +182,11 @@ public final class CloudAppState: ObservableObject {
                 if enableRealtime { await current.realtime.connect() }
                 try current.lifetime.check()
                 try Task.checkCancellation()
-                if self.isCurrentGeneration(generation), self.stage == .loading || self.stage == .offline {
+                if self.isCurrentGeneration(generation), self.isCurrentLifetime(current.lifetime), self.stage == .loading || self.stage == .offline {
                     await self.routeAfterSync()
                 }
             } catch {
-                guard current.lifetime.isActive, !Task.isCancelled, self.isCurrentGeneration(generation) else { return }
+                guard current.lifetime.isActive, !Task.isCancelled, self.isCurrentGeneration(generation), self.isCurrentLifetime(current.lifetime) else { return }
                 self.logger.notice("initial sync failed: \(String(describing: error), privacy: .private)")
                 self.errorMessage = "cloud_sync_unavailable"
                 self.stage = .offline
@@ -200,16 +201,19 @@ public final class CloudAppState: ObservableObject {
 
     func routeAfterSync() async {
         let current = scope
-        guard current.isAuthenticatedActive else { return }
+        let generation = sessionGeneration
+        guard current.isAuthenticatedActive, isCurrentGeneration(generation) else { return }
         do {
-            stage = try await current.resolvePostSyncStage()
+            let resolvedStage = try await current.resolvePostSyncStage()
+            guard isCurrentGeneration(generation), isCurrentLifetime(current.lifetime), current.isAuthenticatedActive else { return }
+            stage = resolvedStage
             errorMessage = nil
             if stage == .ready {
                 await bootstrapPushIfReady()
                 consumePendingPushRouteIfReady()
             }
         } catch {
-            guard current.lifetime.isActive else { return }
+            guard current.lifetime.isActive, isCurrentGeneration(generation) else { return }
             stage = .offline
             errorMessage = "cloud_onboarding_unavailable"
         }
@@ -238,12 +242,16 @@ public final class CloudAppState: ObservableObject {
     }
 
     private func bootstrapPushIfReady() async {
-        let lifetime = scope.lifetime
+        let currentScope = scope
+        let lifetime = currentScope.lifetime
         let generation = sessionGeneration
-        guard enablePush, scope.isAuthenticatedActive, stage == .ready, !pushBootstrapped else { return }
-        await push.bootstrap(shouldRegister: { lifetime.isActive }) { [weak self] route in
+        guard enablePush, currentScope.isAuthenticatedActive, stage == .ready, !pushBootstrapped else { return }
+        await push.bootstrap(shouldRegister: { [weak self] in
+            guard let self else { return false }
+            return self.isCurrentGeneration(generation) && self.scope.lifetime === lifetime && lifetime.isActive
+        }) { [weak self] route in
             Task { @MainActor [weak self] in
-                guard let self, lifetime.isActive else { return }
+                guard let self, self.isCurrentGeneration(generation), self.scope.lifetime === lifetime, lifetime.isActive else { return }
                 self.handleIncomingPushRoute(route)
             }
         }

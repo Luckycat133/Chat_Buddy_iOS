@@ -15,6 +15,7 @@ enum BGTaskIdentifier {
 /// Registers and schedules iOS `BGTask` jobs for Moments AI content generation.
 /// Call `MomentsBackgroundScheduler.register()` once at app launch (before the first scene connects).
 enum MomentsBackgroundScheduler {
+    private static let stateLock = NSLock()
     private static var didRegister = false
     private static weak var sharedMomentsStore: MomentsStore?
     private static weak var sharedAPIConfigStore: APIConfigStore?
@@ -24,15 +25,21 @@ enum MomentsBackgroundScheduler {
     static let momentsDataDidChange = Notification.Name("MomentsBackgroundScheduler.momentsDataDidChange")
 
     static func configure(momentsStore: MomentsStore, apiConfigStore: APIConfigStore) {
-        sharedMomentsStore = momentsStore
-        sharedAPIConfigStore = apiConfigStore
+        stateLock.withLock {
+            sharedMomentsStore = momentsStore
+            sharedAPIConfigStore = apiConfigStore
+        }
     }
 
     // MARK: - Registration (call once at app launch)
 
     static func register() {
-        guard !didRegister else { return }
-        didRegister = true
+        let shouldRegister = stateLock.withLock { () -> Bool in
+            guard !didRegister else { return false }
+            didRegister = true
+            return true
+        }
+        guard shouldRegister else { return }
 
         // 1. Periodic AI post generation (appRefreshTask — fires every ~30 min when system allows)
         BGTaskScheduler.shared.register(

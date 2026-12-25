@@ -32,22 +32,24 @@ public actor ActorRepository {
 
     public func listActors() async throws -> [CachedActor] {
         // Cache-first: render immediately, refresh in background.
+        let lifetime = self.lifetime
+        let context = self.context
         let cached = try await MainActor.run { () -> [CachedActor] in
-            try self.lifetime.performChecked(in: self.context) { context in
-                (try? context.fetch(FetchDescriptor<CachedActor>(
+            try lifetime.performChecked(in: context) { ctx in
+                (try? ctx.fetch(FetchDescriptor<CachedActor>(
                     sortBy: [SortDescriptor(\.publicName)],
                 ))) ?? []
             }
         }
         do {
             let remote = try await http.get(Endpoints.actors, as: ActorsListWireResponse.self)
-            try await MainActor.run {
-                try self.lifetime.performChecked(in: self.context) { context in
+            try await MainActor.run { () throws in
+                try lifetime.performChecked(in: context) { ctx in
                     for dto in remote.items {
-                        let existing = try? CachedEntityStore.fetchActor(id: dto.id, in: context)
-                        EventApplier.applyActor(dto, existing: existing, in: context)
+                        let existing = try? CachedEntityStore.fetchActor(id: dto.id, in: ctx)
+                        EventApplier.applyActor(dto, existing: existing, in: ctx)
                     }
-                    try? context.save()
+                    try? ctx.save()
                 }
             }
         } catch let error as APIError where error.code == .unauthorized {
@@ -61,9 +63,11 @@ public actor ActorRepository {
     }
 
     public func fetchActor(id: String) async throws -> CachedActor {
+        let lifetime = self.lifetime
+        let context = self.context
         let cached = try await MainActor.run { () -> CachedActor? in
-            try self.lifetime.performChecked(in: self.context) { context in
-                try? CachedEntityStore.fetchActor(id: id, in: context)
+            try lifetime.performChecked(in: context) { ctx in
+                try? CachedEntityStore.fetchActor(id: id, in: ctx)
             }
         }
         if let actor = cached {
@@ -82,11 +86,13 @@ public actor ActorRepository {
             Endpoints.actor(id: actorId),
             as: ActorDetailWireResponse.self,
         )
-        try await MainActor.run {
-            try self.lifetime.performChecked(in: self.context) { context in
-                let existing = try? CachedEntityStore.fetchActor(id: dto.actor.id, in: context)
-                EventApplier.applyActor(dto.actor, existing: existing, in: context)
-                try? context.save()
+        let lifetime = self.lifetime
+        let context = self.context
+        try await MainActor.run { () throws in
+            try lifetime.performChecked(in: context) { ctx in
+                let existing = try? CachedEntityStore.fetchActor(id: dto.actor.id, in: ctx)
+                EventApplier.applyActor(dto.actor, existing: existing, in: ctx)
+                try? ctx.save()
             }
         }
         return CachedActor(remote: dto.actor)

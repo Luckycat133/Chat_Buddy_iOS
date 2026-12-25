@@ -9,11 +9,13 @@ enum KeychainError: LocalizedError {
     case itemAddFailed(OSStatus)
     case itemUpdateFailed(OSStatus)
     case itemDeleteFailed(OSStatus)
+    case rollbackFailed(addStatus: OSStatus, rollbackStatus: OSStatus)
     case unexpectedStatus(OSStatus)
     case itemNotFound
     case unexpectedData
     case biometricNotAvailable
     case biometricFailed
+    case authenticationCanceled
     case authenticationFailed
 
     var errorDescription: String? {
@@ -28,6 +30,8 @@ enum KeychainError: LocalizedError {
             return "Failed to update item in keychain: \(status)"
         case .itemDeleteFailed(let status):
             return "Failed to delete item from keychain: \(status)"
+        case .rollbackFailed(let addStatus, let rollbackStatus):
+            return "Failed to add updated item (\(addStatus)) and rollback failed (\(rollbackStatus))"
         case .unexpectedStatus(let status):
             return "Unexpected keychain status: \(status)"
         case .itemNotFound:
@@ -38,6 +42,8 @@ enum KeychainError: LocalizedError {
             return "Biometric authentication not available"
         case .biometricFailed:
             return "Biometric authentication failed"
+        case .authenticationCanceled:
+            return "Authentication canceled"
         case .authenticationFailed:
             return "Authentication failed"
         }
@@ -70,7 +76,8 @@ enum KeychainService {
         addQuery[kSecValueData] = data
         addQuery[kSecAttrAccessible] = accessible
 
-        var biometricAccessControl: SecAccessControl?
+        var existingAccessControl: SecAccessControl?
+        var existingAccessible: CFString?
         if requireBiometric {
             var error: Unmanaged<CFError>?
             guard let accessControl = SecAccessControlCreateWithFlags(
@@ -83,11 +90,8 @@ enum KeychainService {
                 throw KeychainError.accessControlCreationFailed
             }
 
-            biometricAccessControl = accessControl
             attributesToUpdate[kSecAttrAccessControl] = accessControl
             addQuery[kSecAttrAccessControl] = accessControl
-        } else {
-            attributesToUpdate[kSecAttrAccessControl] = kCFNull
         }
 
         if let authContext = context {
@@ -108,31 +112,68 @@ enum KeychainService {
 
         case errSecParam, errSecInvalidItemRef:
             // Access-control transitions (e.g., non-biometric <-> biometric) can reject
-            // in-place SecItemUpdate; preserve existing data as rollback before replacing.
-            let existingData = try? copyExistingData(for: key, context: context)
-            let deleteStatus = SecItemDelete(query as CFDictionary)
+            // in-place SecItemUpdate; preserve existing data and attributes as rollback before replacing.
+            let existingData: Data?
+            do {
+                existingData = try copyExistingData(for: key, context: context)
+            } catch {
+                logger.warning("Failed to read existing data before replacement for key \(key): \(error.localizedDescription)")
+                throw KeychainError.itemUpdateFailed(updateStatus)
+            }
+            let existingAttrs = copyExistingAttributes(for: key, context: context)
+            existingAccessControl = existingAttrs.accessControl
+            existingAccessible = existingAttrs.accessible
+            guard let readableExistingData = existingData else {
+                logger.error("Aborting Keychain replacement for key \(key, privacy: .public): unable to read existing data before delete")
+                throw KeychainError.itemUpdateFailed(updateStatus)
+            }
+            guard !readableExistingData.isEmpty else {
+                logger.warning("Aborting Keychain replacement for key \(key, privacy: .public): existing data is empty before delete")
+                throw KeychainError.itemUpdateFailed(updateStatus)
+            }
+            var deleteQuery = query
+            if let authContext = context {
+                deleteQuery[kSecUseAuthenticationContext] = authContext
+            }
+            let deleteStatus = SecItemDelete(deleteQuery as CFDictionary)
             guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
                 logger.error("Failed to replace item during access-control update for key \(key): \(deleteStatus)")
                 throw KeychainError.itemDeleteFailed(deleteStatus)
             }
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
             if addStatus != errSecSuccess {
-                if let existingData {
-                    var rollbackQuery = query
-                    rollbackQuery[kSecValueData] = existingData
-                    rollbackQuery[kSecAttrAccessible] = accessible
-                    if let biometricAccessControl, requireBiometric {
-                        rollbackQuery[kSecAttrAccessControl] = biometricAccessControl
-                    }
+                var rollbackQuery = query
+                rollbackQuery[kSecValueData] = readableExistingData
+                if let existingAccessControl {
+                    rollbackQuery[kSecAttrAccessControl] = existingAccessControl
+                } else {
+                    rollbackQuery[kSecAttrAccessible] = existingAccessible ?? accessible
+                }
+                if let authContext = context {
+                    rollbackQuery[kSecUseAuthenticationContext] = authContext
+                }
+                var rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
+                if rollbackStatus != errSecSuccess && existingAccessControl != nil {
+                    var fallbackQuery = query
+                    fallbackQuery[kSecValueData] = readableExistingData
+                    fallbackQuery[kSecAttrAccessible] = existingAccessible ?? accessible
                     if let authContext = context {
-                        rollbackQuery[kSecUseAuthenticationContext] = authContext
+                        fallbackQuery[kSecUseAuthenticationContext] = authContext
                     }
-                    let rollbackStatus = SecItemAdd(rollbackQuery as CFDictionary, nil)
-                    if rollbackStatus != errSecSuccess && rollbackStatus != errSecDuplicateItem {
-                        logger.error("Failed to rollback item for key \(key): \(rollbackStatus)")
+                    let fallbackStatus = SecItemAdd(fallbackQuery as CFDictionary, nil)
+                    if fallbackStatus == errSecSuccess {
+                        logger.warning("SecAccessControl restore failed for key \(key, privacy: .public) (status=\(rollbackStatus, privacy: .public)); preserved existing credential with accessible fallback (biometric protection downgraded)")
+                        rollbackStatus = errSecSuccess
+                    } else {
+                        logger.error("SecAccessControl restore failed for key \(key, privacy: .public) (status=\(rollbackStatus, privacy: .public)) and fallback failed (status=\(fallbackStatus, privacy: .public))")
+                        rollbackStatus = fallbackStatus
                     }
                 }
-                logger.error("Failed to add updated item for key \(key): \(addStatus)")
+                if rollbackStatus != errSecSuccess {
+                    logger.error("Failed to rollback item for key \(key, privacy: .public): originalUpdateStatus=\(updateStatus), addStatus=\(addStatus), rollbackStatus=\(rollbackStatus)")
+                    throw KeychainError.rollbackFailed(addStatus: addStatus, rollbackStatus: rollbackStatus)
+                }
+                logger.error("Failed to add updated item for key \(key, privacy: .public): originalUpdateStatus=\(updateStatus), addStatus=\(addStatus)")
                 throw KeychainError.itemAddFailed(addStatus)
             }
 
@@ -140,6 +181,45 @@ enum KeychainService {
             logger.error("Failed to update item for key \(key): \(updateStatus)")
             throw KeychainError.itemUpdateFailed(updateStatus)
         }
+    }
+
+    private static func copyExistingAttributes(for key: String, context: LAContext? = nil) -> (accessControl: SecAccessControl?, accessible: CFString?) {
+        var query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrAccount: key,
+            kSecAttrService: service,
+            kSecReturnAttributes: true,
+            kSecMatchLimit: kSecMatchLimitOne
+        ]
+        if let authContext = context {
+            query[kSecUseAuthenticationContext] = authContext
+        }
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess,
+              let attributes = result as? [CFString: Any] else {
+            return (nil, nil)
+        }
+        let accessible: CFString?
+        if let rawAccessible = attributes[kSecAttrAccessible] {
+            let cfAccessible = rawAccessible as CFTypeRef
+            if CFGetTypeID(cfAccessible) == CFStringGetTypeID() {
+                accessible = unsafeBitCast(cfAccessible, to: CFString.self)
+            } else {
+                accessible = nil
+            }
+        } else {
+            accessible = nil
+        }
+        guard let rawAccessControl = attributes[kSecAttrAccessControl] else {
+            return (nil, accessible)
+        }
+        let cfValue = rawAccessControl as CFTypeRef
+        guard CFGetTypeID(cfValue) == SecAccessControlGetTypeID() else {
+            return (nil, accessible)
+        }
+        let accessControl = unsafeBitCast(cfValue, to: SecAccessControl.self)
+        return (accessControl, accessible)
     }
 
     private static func copyExistingData(for key: String, context: LAContext? = nil) throws -> Data? {
@@ -192,7 +272,11 @@ enum KeychainService {
         case errSecItemNotFound:
             return nil
 
-        case errSecAuthFailed, errSecUserCanceled:
+        case errSecUserCanceled:
+            logger.notice("Authentication canceled for key: \(key)")
+            throw KeychainError.authenticationCanceled
+
+        case errSecAuthFailed:
             logger.warning("Authentication failed for key: \(key)")
             throw KeychainError.authenticationFailed
 
