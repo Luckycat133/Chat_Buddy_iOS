@@ -110,8 +110,7 @@ public enum EventApplier {
                 applyMessage(dto, existing: try CachedEntityStore.fetchMessage(id: upsert.id, in: context), in: context)
                 return key
             case .applyServer, .keepLocal, .deleteRow:
-                if dto.deletedAt != nil
-                    || (try SyncTombstoneBook.hasActive(table: table.rawValue, rowId: upsert.id, in: context)) {
+                if try SyncTombstoneBook.hasActive(table: table.rawValue, rowId: upsert.id, in: context) {
                     return nil
                 }
                 applyMessage(dto, existing: try CachedEntityStore.fetchMessage(id: upsert.id, in: context), in: context)

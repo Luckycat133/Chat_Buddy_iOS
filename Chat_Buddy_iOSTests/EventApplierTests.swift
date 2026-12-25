@@ -301,4 +301,22 @@ final class EventApplierTests: XCTestCase {
         let tomb = try context.fetch(FetchDescriptor<CachedTombstone>()).first
         XCTAssertEqual(tomb?.deletedAt, Date(timeIntervalSince1970: 500))
     }
+
+    func testSoftDeletedMessageUpsertUpdatesExistingCachedRowDeletedAt() throws {
+        _ = try EventApplier.apply(envelope: envelope(upserts: [
+            ("messages", "msg-1", messageJSON),
+        ]), in: context)
+        XCTAssertNil(try context.fetch(FetchDescriptor<CachedMessage>()).first?.deletedAt)
+        XCTAssertEqual(ConversationCacheQueries(context: context).messages(conversationId: "conv-1").count, 1)
+
+        let softDeletedJSON = messageJSON
+            .replacingOccurrences(of: "\"deletedAt\":null", with: "\"deletedAt\":\"2026-09-24T12:00:00.000Z\"")
+        _ = try EventApplier.apply(envelope: envelope(upserts: [
+            ("messages", "msg-1", softDeletedJSON),
+        ]), in: context)
+
+        let cached = try context.fetch(FetchDescriptor<CachedMessage>()).first
+        XCTAssertNotNil(cached?.deletedAt)
+        XCTAssertTrue(ConversationCacheQueries(context: context).messages(conversationId: "conv-1").isEmpty)
+    }
 }
