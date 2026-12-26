@@ -34,11 +34,11 @@
 ## 🛠 技术栈
 
 - **界面框架**: SwiftUI
-- **状态模型**: `@Observable` + Environment 注入
+- **状态模型**: `@Observable` + Environment 注入（`CloudAppState` 用于云端运行时，`CBUseCloudRuntime` 控制旧版存储兼容）
 - **核心引擎**: Swift 并发 (`actor`, `async/await`)
 - **后台进程调度**: iOS `BackgroundTasks` (`BGAppRefreshTask`, `BGProcessingTask`)
 - **视觉特效**: SwiftUI Canvas + SpriteKit
-- **数据持久化**: `StorageService` (`UserDefaults`) + JSON 备份导入/导出
+- **数据持久化**: SwiftData 本地缓存 + Keychain 支撑的 `AuthSession`（云端运行时），以及 `StorageService` (`UserDefaults`) 与 JSON 备份导入/导出（旧版数据）
 
 ## 📦 如何构建与运行
 
@@ -47,7 +47,7 @@
 3. 本项目完全使用标准的 iOS 原生框架，不需要繁杂的第三方依赖 (No CocoaPods / No SPM)。
 4. 选择 iOS 模拟器或真实设备，按下 `Cmd + R` 即可直接编译运行！
 
-Pull Request 会在 GitHub Actions 中使用 macOS 26 和 Xcode 26.5 自动构建并运行单元测试（`Chat_Buddy_iOSTests` 包含 38 个 Swift 测试文件与 3 个 JSON 夹具文件，Round 4/5 重构前模拟器实测 296+ 项用例；此前 `v0.11.2` CI 基线为 26 个测试套件共 244 项测试）。
+Pull Request 会在 GitHub Actions 中使用 macOS 26 和 Xcode 26.5 自动构建并运行单元测试（`Chat_Buddy_iOSTests` 使用 Swift Testing 与 XCTest；最新维护基线为 `v0.11.9`，`CHANGELOG.md` 中另有 `[Unreleased]` 修复条目）。
 
 ### 终端构建与测试
 
