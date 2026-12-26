@@ -2,9 +2,9 @@ import SwiftUI
 
 /// Individual chat conversation screen
 struct ChatView: View {
-    @Environment(ChatStore.self) private var chatStore
+    @Environment(ChatStore.self) var chatStore
     @Environment(APIConfigStore.self) private var apiConfigStore
-    @Environment(LocalizationManager.self) private var localization
+    @Environment(LocalizationManager.self) var localization
     @Environment(AffinityService.self) private var affinityService
     @Environment(BookmarkService.self) private var bookmarkService
     @Environment(DraftService.self) private var draftService
@@ -25,26 +25,26 @@ struct ChatView: View {
         self.initialFocusMessageId = initialFocusMessageId
     }
 
-    @State private var viewModel = ChatViewModel()
+    @State var viewModel = ChatViewModel()
     @State private var showClearAlert = false
     @State private var showBookmarks = false
     @State private var showSearch = false
-    @State private var searchQuery = ""
-    @State private var scrollToMessageId: String? = nil
+    @State var searchQuery = ""
+    @State var scrollToMessageId: String? = nil
     @State private var showGift = false
     @State private var showRedPacket = false
     @State private var showGame = false
     @State private var gameType: GameType = .rps
     @State private var showMemories = false
     @State private var showGroupDetails = false
-    @State private var forwardingMessage: ChatMessage? = nil
+    @State var forwardingMessage: ChatMessage? = nil
     @State private var showStickers = false
-    @State private var translatingMessage: ChatMessage? = nil
+    @State var translatingMessage: ChatMessage? = nil
 
     enum GameType { case rps, numberGuess, trivia, idiom }
 
-    private var session: ChatSession? { chatStore.session(id: sessionId) }
-    private var allMessages: [ChatMessage] { session?.displayMessages ?? [] }
+    var session: ChatSession? { chatStore.session(id: sessionId) }
+    var allMessages: [ChatMessage] { session?.displayMessages ?? [] }
     private var isGroup: Bool { session?.isGroup ?? false }
     private var groupPersonas: [Persona] {
         (session?.personaIds ?? [persona.id]).compactMap { PersonaStore.persona(byId: $0) }
@@ -55,7 +55,7 @@ struct ChatView: View {
         if sess.isGroup { return groupPersonas.map { $0.name }.joined(separator: ", ") }
         return persona.localizedName(language: localization.uiLanguage)
     }
-    private var messages: [ChatMessage] {
+    var messages: [ChatMessage] {
         if showSearch && !searchQuery.isEmpty {
             return chatStore.searchMessages(query: searchQuery, in: sessionId)
         }
@@ -79,13 +79,22 @@ struct ChatView: View {
         if let pid = q.speakingPersonaId { return PersonaStore.colorMap[pid] ?? persona.accentColor }
         return persona.accentColor
     }
-    private var currentMood: MoodService.Mood { MoodService.currentMood(for: persona) }
-    private var isZhUI: Bool { localization.uiLanguage.resolved == .zh }
-    private var currentScore: Int { affinityService.score(for: persona.id) }
-    private var currentLevel: AffinityLevel { affinityService.level(for: persona.id) }
+    var currentMood: MoodService.Mood { MoodService.currentMood(for: persona) }
+    var isZhUI: Bool { localization.uiLanguage.resolved == .zh }
+    var currentScore: Int { affinityService.score(for: persona.id) }
+    var currentLevel: AffinityLevel { affinityService.level(for: persona.id) }
     private var resolvedAnimation: AnimatedBackground {
         if themeManager.animationIntensity == .none { return .none }
         return backgroundStore.resolvedAnimation(for: sessionId)
+    }
+
+    private func scheduleUIFeedback(delay: TimeInterval, action: @escaping @MainActor () -> Void) {
+        Task { @MainActor in
+            let nanoseconds = UInt64(max(0, delay) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled else { return }
+            action()
+        }
     }
 
     var body: some View {
@@ -276,7 +285,7 @@ struct ChatView: View {
         .sheet(isPresented: $showBookmarks) {
             BookmarksSheet(sessionId: sessionId) { bookmark in
                 showBookmarks = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                scheduleUIFeedback(delay: 0.3) {
                     scrollToMessageId = bookmark.messageId
                 }
             }
@@ -383,161 +392,6 @@ struct ChatView: View {
                 )
             }
         }
-    }
-
-    // MARK: - Search Bar
-
-    private var searchBar: some View {
-        HStack(spacing: DSSpacing.sm) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField(localization.t("search_placeholder"), text: $searchQuery)
-                .font(DSTypography.body)
-                .submitLabel(.search)
-            if !searchQuery.isEmpty {
-                Button {
-                    searchQuery = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .padding(.horizontal, DSSpacing.md)
-        .padding(.vertical, DSSpacing.sm)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) {
-            Divider().opacity(0.3)
-        }
-        .transition(.move(edge: .top).combined(with: .opacity))
-    }
-
-    // MARK: - Message List
-
-    private var messageList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: DSSpacing.sm) {
-                    if messages.isEmpty {
-                        emptyHint
-                    }
-                    ForEach(messages) { msg in
-                        MessageBubble(
-                            message: msg,
-                            messages: allMessages,
-                            polls: session?.polls ?? [],
-                            persona: persona,
-                            sessionId: sessionId,
-                            onQuote: { quoted in viewModel.quotedMessageId = quoted.id },
-                            onDelete: { msgId in chatStore.deleteMessage(id: msgId, in: sessionId) },
-                            onForward: { msg in forwardingMessage = msg },
-                            onVotePoll: { pollId, optionId in
-                                _ = chatStore.votePoll(in: sessionId, pollId: pollId, optionId: optionId)
-                            },
-                            onTranslate: { msg in translatingMessage = msg }
-                        )
-                        .id(msg.id)
-                    }
-                    if viewModel.isTyping {
-                        TypingIndicator(persona: persona)
-                            .id("typing")
-                    }
-                    Color.clear.frame(height: 1).id("bottom")
-                }
-                .padding(.horizontal, DSSpacing.md)
-                .padding(.vertical, DSSpacing.sm)
-            }
-            .onChange(of: messages.count) {
-                withAnimation(.spring(response: 0.3)) {
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
-            }
-            .onChange(of: viewModel.isTyping) {
-                if viewModel.isTyping {
-                    withAnimation(.spring(response: 0.3)) {
-                        proxy.scrollTo("bottom", anchor: .bottom)
-                    }
-                }
-            }
-            .onChange(of: scrollToMessageId) { _, newId in
-                if let id = newId {
-                    withAnimation { proxy.scrollTo(id, anchor: .center) }
-                    scrollToMessageId = nil
-                }
-            }
-            .onAppear {
-                proxy.scrollTo("bottom", anchor: .bottom)
-            }
-        }
-    }
-
-    // MARK: - Empty State Hint
-
-    private var emptyHint: some View {
-        VStack(spacing: DSSpacing.md) {
-            Circle()
-                .fill(persona.accentColor.opacity(0.12))
-                .frame(width: 80, height: 80)
-                .overlay(
-                    Circle()
-                        .strokeBorder(persona.accentColor.opacity(0.25), lineWidth: 1.5)
-                )
-                .overlay(
-                    Text(String(persona.name.prefix(1)))
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
-                        .foregroundStyle(persona.accentColor)
-                )
-
-            VStack(spacing: DSSpacing.xxs) {
-                Text(persona.localizedName(language: localization.uiLanguage))
-                    .font(DSTypography.title3)
-                HStack(spacing: 4) {
-                    Text(currentMood.emoji)
-                    Text(currentMood.localizedLabel(isZh: isZhUI))
-                        .foregroundStyle(.secondary)
-                }
-                .font(DSTypography.caption1)
-                Text(persona.localizedPersonality(language: localization.uiLanguage))
-                    .font(DSTypography.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, DSSpacing.xxl)
-
-                // Affinity progress badge (shown once the user has sent at least one message)
-                if currentScore > 0 {
-                    HStack(spacing: DSSpacing.xs) {
-                        Image(systemName: "heart.fill")
-                            .foregroundStyle(currentLevel.color)
-                        Text(currentLevel.localizedLabel(isZh: isZhUI))
-                            .foregroundStyle(currentLevel.color)
-                        Text("·")
-                            .foregroundStyle(.tertiary)
-                        Text("\(currentScore)/100")
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(DSTypography.caption2)
-                    .padding(.top, DSSpacing.xxs)
-                }
-            }
-        }
-        .padding(.vertical, DSSpacing.xxxl)
-    }
-
-    // MARK: - Export
-
-    private var exportText: String {
-        var lines = [String]()
-        lines.append("Chat with \(persona.localizedName(language: localization.uiLanguage))")
-        lines.append("Exported on \(DateFormatter.mediumDate.string(from: Date()))")
-        lines.append("")
-        for msg in allMessages {
-            let sender = msg.role == .user
-                ? "You"
-                : persona.localizedName(language: localization.uiLanguage)
-            let time = DateFormatter.shortTime.string(from: msg.timestamp)
-            lines.append("[\(time)] \(sender): \(msg.content)")
-        }
-        return lines.joined(separator: "\n")
     }
 
     // MARK: - Actions

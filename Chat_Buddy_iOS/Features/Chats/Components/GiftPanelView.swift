@@ -131,31 +131,6 @@ struct GiftPanelView: View {
         .disabled(!canAfford)
     }
 
-    // MARK: - Send Action
-
-    private func sendGift(_ gift: GiftDefinition) {
-        guard social.spendPoints(gift.cost) else {
-            withAnimation { result = .noPoints }
-            return
-        }
-        // Boost intimacy
-        affinity.addBoost(gift.intimacyBoost, for: persona.id)
-        let newScore = affinity.score(for: persona.id)
-
-        // Update social stats
-        social.onGiftSent(intimacyAfter: newScore)
-
-        // Send gift message to chat
-        let msg = ChatMessage(
-            role: .user,
-            content: "\(gift.emoji) [\(isZh ? "礼物" : "Gift"): \(isZh ? gift.nameZh : gift.name)] — \(isZh ? "送给你一份小礼物！" : "A little something for you!")"
-        )
-        chatStore.appendMessage(msg, to: sessionId)
-
-        selectedGift = nil
-        withAnimation { result = .sent(gift) }
-    }
-
     // MARK: - Result Banner
 
     @ViewBuilder

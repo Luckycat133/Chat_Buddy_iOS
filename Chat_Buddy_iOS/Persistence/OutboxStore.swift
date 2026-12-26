@@ -111,38 +111,38 @@ public final class OutboxStore {
             .sorted { $0.createdAt < $1.createdAt }
     }
 
-    public func markSending(id: String) {
+    public func markSending(id: String) throws {
         if let row = fetch(id: id) {
             row.state = State.sending.rawValue
             row.attempts += 1
             row.updatedAt = Date()
-            try? context.save()
+            try context.save()
         }
     }
 
-    public func markAccepted(id: String) {
+    public func markAccepted(id: String) throws {
         if let row = fetch(id: id) {
             row.state = State.accepted.rawValue
             row.lastError = nil
             row.updatedAt = Date()
-            try? context.save()
+            try context.save()
         }
     }
 
-    public func markFailed(id: String, error: String) {
+    public func markFailed(id: String, error: String) throws {
         if let row = fetch(id: id) {
             row.state = State.failed.rawValue
             row.lastError = error
             row.updatedAt = Date()
-            try? context.save()
+            try context.save()
         }
     }
 
-    public func markConflict(id: String) {
+    public func markConflict(id: String) throws {
         if let row = fetch(id: id) {
             row.state = State.conflict.rawValue
             row.updatedAt = Date()
-            try? context.save()
+            try context.save()
         }
     }
 

@@ -235,6 +235,20 @@ final class CloudAccountLifecycleTests: XCTestCase {
         XCTAssertEqual(try ModelContext(legacy).fetchCount(FetchDescriptor<CachedMessage>()), 1)
     }
 
+    func testCloudAppStateGenerationAndStageTransitions() throws {
+        let container = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
+        let app = try CloudAppState(container: container)
+
+        XCTAssertTrue(app.isCurrentGeneration(app.sessionGeneration))
+        XCTAssertFalse(app.isCurrentGeneration(UUID()))
+
+        app.transition(to: CloudAppState.BootStage.offline)
+        XCTAssertEqual(app.stage, CloudAppState.BootStage.offline)
+
+        app.transition(to: CloudAppState.BootStage.ready)
+        XCTAssertEqual(app.stage, CloudAppState.BootStage.ready)
+    }
+
     private func tokens(_ account: String) -> AuthTokens {
         AuthTokens(accessToken: account, refreshToken: "refresh-\(account)", accountId: account,
                    actorId: "actor-\(account)", accessExpiresAt: Date().addingTimeInterval(3600))

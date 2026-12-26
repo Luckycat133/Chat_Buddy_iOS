@@ -329,8 +329,9 @@ final class RefactorCohesionTests: XCTestCase {
         do {
             try await coordinator.runSync(accountId: accountId, maxPages: 2)
             XCTFail("Runaway hasMore pages past maxPages must fail closed")
-        } catch let error as URLError {
-            XCTAssertEqual(error.code, .cannotParseResponse)
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "com.chatbuddy.ios.sync")
+            XCTAssertEqual(error.code, 1)
         }
     }
 
@@ -456,5 +457,98 @@ final class RefactorCohesionTests: XCTestCase {
             // Expected fail-closed cancellation.
         }
         XCTAssertEqual(script.requests.count, 1)
+    }
+
+    // MARK: LegacyImporter snapshot & eraseLegacyKeys edge cases
+
+    func testLegacyImporterSnapshotCountsMessagesAndHasLegacyData() throws {
+        let suiteName = "test-legacy-snapshot.\(UUID().uuidString)"
+        let suite = UserDefaults(suiteName: suiteName)!
+        suite.removePersistentDomain(forName: suiteName)
+        defer { suite.removePersistentDomain(forName: suiteName) }
+
+        let importer = LegacyImporter(defaults: suite)
+        XCTAssertEqual(importer.snapshot(), LegacyImporter.LegacySnapshot(conversations: 0, messages: 0, moments: 0, memories: 0, contacts: 0))
+        XCTAssertFalse(importer.hasLegacyData)
+
+        let sessions: [[String: Any]] = [
+            ["id": "s1", "messages": [["text": "hi"], ["text": "there"]]],
+            ["id": "s2", "entries": [["text": "note"]]],
+        ]
+        suite.set(try JSONSerialization.data(withJSONObject: sessions), forKey: "chat-buddy:chatSessions")
+        suite.set(try JSONSerialization.data(withJSONObject: [["id": "m1"]]), forKey: "chat-buddy:moments")
+        suite.set(try JSONSerialization.data(withJSONObject: [["id": "mem1"], ["id": "mem2"]]), forKey: "chat-buddy:memories")
+        suite.set(try JSONSerialization.data(withJSONObject: ["g1": ["a"]]), forKey: "chat-buddy:friends.groups")
+
+        let snap = importer.snapshot()
+        XCTAssertEqual(snap.conversations, 2)
+        XCTAssertEqual(snap.messages, 3)
+        XCTAssertEqual(snap.moments, 1)
+        XCTAssertEqual(snap.memories, 2)
+        XCTAssertEqual(snap.contacts, 1)
+        XCTAssertTrue(importer.hasLegacyData)
+    }
+
+    func testLegacyImporterEraseLegacyKeysPreservesCredentialsAndProtectedPrefixes() throws {
+        let suiteName = "test-legacy-erase.\(UUID().uuidString)"
+        let suite = UserDefaults(suiteName: suiteName)!
+        suite.removePersistentDomain(forName: suiteName)
+        defer { suite.removePersistentDomain(forName: suiteName) }
+
+        suite.set(Data("sessions".utf8), forKey: "chat-buddy:chatSessions")
+        suite.set(Data("moments".utf8), forKey: "chat-buddy:moments")
+        suite.set(Data("memories".utf8), forKey: "chat-buddy:memories")
+        suite.set(Data("groups".utf8), forKey: "chat-buddy:friends.groups")
+        suite.set(Data("meta".utf8), forKey: "chat-buddy:friends.meta")
+        suite.set("old-chat", forKey: "chatStore.cache")
+        suite.set("old-mem", forKey: "memoryStore.items")
+        suite.set(Data("secret-cfg".utf8), forKey: "chat-buddy:apiConfig")
+        suite.set(Data("secret-profiles".utf8), forKey: "chat-buddy:apiProfiles")
+        suite.set("secret-key", forKey: "chatStore.apiKey")
+
+        let importer = LegacyImporter(defaults: suite)
+        importer.eraseLegacyKeys()
+
+        XCTAssertNil(suite.data(forKey: "chat-buddy:chatSessions"))
+        XCTAssertNil(suite.data(forKey: "chat-buddy:moments"))
+        XCTAssertNil(suite.data(forKey: "chat-buddy:memories"))
+        XCTAssertNil(suite.data(forKey: "chat-buddy:friends.groups"))
+        XCTAssertNil(suite.data(forKey: "chat-buddy:friends.meta"))
+        XCTAssertNil(suite.string(forKey: "chatStore.cache"))
+        XCTAssertNil(suite.string(forKey: "memoryStore.items"))
+
+        XCTAssertEqual(suite.data(forKey: "chat-buddy:apiConfig"), Data("secret-cfg".utf8))
+        XCTAssertEqual(suite.data(forKey: "chat-buddy:apiProfiles"), Data("secret-profiles".utf8))
+        XCTAssertEqual(suite.string(forKey: "chatStore.apiKey"), "secret-key")
+    }
+
+    func testExtractedExtensionFilesMaintainCohesionInvariants() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let expectedExtensions = [
+            "Chat_Buddy_iOS/Extensions/UserDefaults+Keys.swift",
+            "Chat_Buddy_iOS/Extensions/Date+Helpers.swift",
+            "Chat_Buddy_iOS/Extensions/View+ChatNavigation.swift",
+            "Chat_Buddy_iOS/Extensions/View+GlassEffect.swift",
+            "Chat_Buddy_iOS/Extensions/Color+Extensions.swift",
+            "Chat_Buddy_iOS/Localization/String+Interpolation.swift",
+            "Chat_Buddy_iOS/Models/Local/SwiftDataModels+Mapping.swift",
+            "Chat_Buddy_iOS/Features/Contacts/ContactsView+Sections.swift",
+            "Chat_Buddy_iOS/Features/Chats/ChatView+Sections.swift",
+        ]
+
+        for relativePath in expectedExtensions {
+            let fileURL = repoRoot.appendingPathComponent(relativePath)
+            XCTAssertTrue(
+                FileManager.default.fileExists(atPath: fileURL.path),
+                "Missing extracted extension file: \(relativePath)",
+            )
+            let contents = try String(contentsOf: fileURL, encoding: .utf8)
+            XCTAssertFalse(
+                contents.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                "Extracted extension file is empty: \(relativePath)",
+            )
+        }
     }
 }

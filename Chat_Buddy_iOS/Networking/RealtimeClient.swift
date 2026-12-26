@@ -42,6 +42,7 @@ public actor RealtimeClient {
     private let environment: AppEnvironment
     private let accessToken: @Sendable () async -> String?
     private let makeSocket: @Sendable (URLRequest) -> any RealtimeSocket
+    private let invalidateSocketSession: (@Sendable () -> Void)?
     private let sleep: @Sendable (TimeInterval) async throws -> Void
     private var generation: UInt64 = 0
     private var eventHandler: @Sendable (RealtimeEvent) async -> Void
@@ -57,6 +58,7 @@ public actor RealtimeClient {
     private var stateValue: State = .idle
     private var explicitPause: Bool = false
     private var continuation: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
     /// Client-initiated heartbeat; detects half-open connections the
     /// receive loop would otherwise sit on forever.
     private var heartbeat: Task<Void, Never>?
@@ -68,10 +70,14 @@ public actor RealtimeClient {
         onEvent: @escaping @Sendable (RealtimeEvent) async -> Void,
         onGap: @escaping @Sendable () async -> Void,
     ) {
+        let configuration = URLSessionConfiguration.default
+        configuration.waitsForConnectivity = false
+        let socketSession = URLSession(configuration: configuration)
         self.init(
             environment: environment,
             accessToken: { await session.currentAccessToken() },
-            makeSocket: { URLSession.shared.webSocketTask(with: $0) },
+            makeSocket: { socketSession.webSocketTask(with: $0) },
+            invalidateSocketSession: { socketSession.invalidateAndCancel() },
             sleep: { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
             onEvent: onEvent,
             onGap: onGap,
@@ -82,6 +88,7 @@ public actor RealtimeClient {
         environment: AppEnvironment,
         accessToken: @escaping @Sendable () async -> String?,
         makeSocket: @escaping @Sendable (URLRequest) -> any RealtimeSocket,
+        invalidateSocketSession: (@Sendable () -> Void)? = nil,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void,
         onEvent: @escaping @Sendable (RealtimeEvent) async -> Void,
         onGap: @escaping @Sendable () async -> Void,
@@ -89,6 +96,7 @@ public actor RealtimeClient {
         self.environment = environment
         self.accessToken = accessToken
         self.makeSocket = makeSocket
+        self.invalidateSocketSession = invalidateSocketSession
         self.sleep = sleep
         self.eventHandler = onEvent
         self.syncTrigger = onGap
@@ -151,19 +159,24 @@ public actor RealtimeClient {
         await connect()
     }
 
-    /// Hard disconnect and clear state.
+    /// Hard disconnect, clear state, and tear down any owned socket session.
     public func disconnect() async {
-        closeConnection()
+        closeConnection(invalidateSession: true)
     }
 
-    private func closeConnection() {
+    private func closeConnection(invalidateSession: Bool = false) {
         generation &+= 1
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
         continuation?.cancel()
         continuation = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
         heartbeat?.cancel()
         heartbeat = nil
+        if invalidateSession {
+            invalidateSocketSession?()
+        }
         stateValue = .idle
     }
 
@@ -230,18 +243,26 @@ public actor RealtimeClient {
                 heartbeat = nil
                 let delay = min(backoff * 2, maxBackoff)
                 backoff = max(delay, 0.5)
-                do {
-                    try await sleep(delay)
-                    try Task.checkCancellation()
-                } catch { return }
-                guard self.generation == generation, !explicitPause else { return }
-                await connect()
+                reconnectTask?.cancel()
+                reconnectTask = Task { [weak self] in
+                    do {
+                        try await self?.sleep(delay)
+                        try Task.checkCancellation()
+                    } catch { return }
+                    await self?.completeReconnect(expectedGeneration: generation)
+                }
                 return
             }
         }
     }
 
-    private func handle(data: Data) async {
+    private func completeReconnect(expectedGeneration: UInt64) async {
+        reconnectTask = nil
+        guard generation == expectedGeneration, !explicitPause, !Task.isCancelled else { return }
+        await connect()
+    }
+
+    func handle(data: Data) async {
         guard let envelope = try? JSONDecoder.iso8601WithFractional.decode(RealtimeEnvelope.self, from: data) else {
             logger.error("realtime decode failed")
             await syncTrigger()
@@ -295,6 +316,10 @@ nonisolated private enum RealtimeEnvelope: Decodable {
 /// JSON value wrapper used by realtime payloads. The server publishes
 /// opaque JSON; the iOS client does not attempt to decode the contents
 /// unless a dedicated repository handles that channel.
+///
+/// Concurrency invariant: `AnyCodableJSON` is immutable (`let raw: String`) and
+/// `nonisolated Sendable`. Encoding instantiates a fresh `JSONDecoder` per call
+/// rather than sharing a static `JSONDecoder` across actor/task boundaries.
 public nonisolated struct AnyCodableJSON: Codable, Sendable, Equatable {
     public let raw: String
 
@@ -303,15 +328,8 @@ public nonisolated struct AnyCodableJSON: Codable, Sendable, Equatable {
     }
 
     public func encode(to encoder: Encoder) throws {
-        try JSONDecoder().decode(AnyJSON.self, from: Data(raw.utf8))
+        let decoder = JSONDecoder()
+        try decoder.decode(AnyJSON.self, from: Data(raw.utf8))
             .encode(to: encoder)
-    }
-}
-
-extension JSONDecoder {
-    nonisolated fileprivate static var iso8601WithFractional: JSONDecoder {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601WithFractional
-        return d
     }
 }

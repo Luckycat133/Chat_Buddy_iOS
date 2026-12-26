@@ -52,7 +52,7 @@ public struct AppEnvironment: Sendable, Equatable {
     )
 
     /// Resolve the runtime environment from Info.plist or compile-time defaults.
-    public static func resolve(bundle: Bundle = .main) -> AppEnvironment {
+    public nonisolated static func resolve(bundle: Bundle = .main) -> AppEnvironment {
         let dict = bundle.infoDictionary ?? [:]
         let envOverride = (dict["CBEnvironment"] as? String)?.lowercased()
         if envOverride == "testflight" || envOverride == "production" {
@@ -105,7 +105,7 @@ extension URL {
 }
 
 /// Shared logger subsystem for the cloud client.
-public enum CloudLogger {
+public nonisolated enum CloudLogger {
     public static let subsystem = "com.chatbuddy.ios.cloud"
 
     public static let auth = Logger(subsystem: subsystem, category: "auth")

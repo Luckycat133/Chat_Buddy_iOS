@@ -12,7 +12,7 @@
 
 > 🤖 **LLM & AI Agent Reference**: Standardized specifications are available in [`llms.txt`](llms.txt) and [`llms-full.txt`](llms-full.txt) following [llmstxt.org](https://llmstxt.org) guidelines.
 
-Maintenance 0.11.9 preserves nested realtime JSON and reconnects safely after heartbeat failure.
+Maintenance 0.11.9 preserves nested realtime JSON, reconnects safely after heartbeat failure, tightens realtime replay suppression, and bounds event-history eviction to constant time. Round 4 hardens test URL protocol isolation per session ID and expands behavioral coverage for `LegacyImporter`, `HTTPClient` `EmptyResponse`, and `KeychainService`.
 
 ## ✨ Key Features
 
@@ -47,7 +47,7 @@ Background refresh is opportunistic: iOS decides when `BackgroundTasks` run, so 
 3. The project uses standard iOS frameworks and requires no complex third-party setup.
 4. Set your run destination and hit `Cmd + R`.
 
-Pull requests are also built and unit-tested on GitHub Actions using the macOS 26 runner and Xcode 26.5 (244 unit tests across 26 suites passing on CI as of `v0.11.2`).
+Pull requests are also built and unit-tested on GitHub Actions using the macOS 26 runner and Xcode 26.5 (Swift Testing & XCTest suites in `Chat_Buddy_iOSTests`, with full simulator `xcodebuild test` run on `refactor/audit-20261220` after session, Keychain, and storage rollback hardening). Large views, app delegates, and SSE clients are decomposed into focused `+Extension.swift` files under Xcode synchronized folder groups.
 
 ### Terminal Build & Test
 
@@ -59,7 +59,7 @@ See the [documentation index](docs/README.md) for architecture ([ARCHITECTURE.md
 
 ## 📝 Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) ([简体中文](CHANGELOG_zh.md)) for full version history (latest documented milestone: **v0.11.3**).
+See [CHANGELOG.md](CHANGELOG.md) ([简体中文](CHANGELOG_zh.md)) for full version history (latest documented release: **v0.11.9**, with fixes queued under **[Unreleased]**).
 
 ## 📄 License
 

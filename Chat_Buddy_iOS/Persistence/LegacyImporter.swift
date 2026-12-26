@@ -50,16 +50,59 @@ public final class LegacyImporter {
     /// ("chatStore.conversations.count" etc.) were written by nothing in
     /// the whole project, so `hasLegacyData` was always false.
     public func snapshot() -> LegacySnapshot {
-        LegacySnapshot(
-            conversations: countElements("chat-buddy:chatSessions"),
-            // Messages live inside each chat session payload; an exact
-            // count requires decoding `ChatSession`. TODO when the upload
-            // flow is implemented.
-            messages: 0,
+        let sessionStats = countSessionsAndMessages("chat-buddy:chatSessions")
+        return LegacySnapshot(
+            conversations: sessionStats.conversations,
+            messages: sessionStats.messages,
             moments: countElements("chat-buddy:moments"),
             memories: countElements("chat-buddy:memories"),
             contacts: countElements("chat-buddy:friends.groups"),
         )
+    }
+
+    private struct SessionStats {
+        let conversations: Int
+        let messages: Int
+    }
+
+    /// Parse `chat-buddy:chatSessions` once to compute both conversation and
+    /// embedded message counts without redundant JSON decoding.
+    private func countSessionsAndMessages(_ key: String) -> SessionStats {
+        guard let data = defaults.data(forKey: key),
+              let object = try? JSONSerialization.jsonObject(with: data, options: []) else {
+            return SessionStats(conversations: 0, messages: 0)
+        }
+
+        let sessions: [[String: Any]]
+        if let array = object as? [[String: Any]] {
+            sessions = array
+        } else if let wrapper = object as? [String: Any] {
+            let wrapperKeys = ["sessions", "conversations", "items", "data"]
+            if let prioritized = wrapperKeys.lazy.compactMap({ wrapper[$0] as? [[String: Any]] }).first {
+                sessions = prioritized
+            } else if let fallbackKey = wrapper.keys.sorted().first(where: { wrapper[$0] is [[String: Any]] }),
+                      let embedded = wrapper[fallbackKey] as? [[String: Any]] {
+                sessions = embedded
+            } else {
+                return SessionStats(conversations: wrapper.count, messages: 0)
+            }
+        } else if let array = object as? [Any] {
+            return SessionStats(conversations: array.count, messages: 0)
+        } else {
+            return SessionStats(conversations: 0, messages: 0)
+        }
+
+        let messageKeys = ["messages", "items", "entries", "history"]
+        var messageCount = 0
+        for session in sessions {
+            for candidateKey in messageKeys {
+                if let list = session[candidateKey] as? [Any] {
+                    messageCount += list.count
+                    break
+                }
+            }
+        }
+        return SessionStats(conversations: sessions.count, messages: messageCount)
     }
 
     /// Count top-level array/dictionary elements of a JSON payload stored
@@ -74,6 +117,12 @@ public final class LegacyImporter {
 
     /// True when there is anything worth importing.
     public var hasLegacyData: Bool {
+        if defaults.data(forKey: "chat-buddy:chatSessions") != nil
+            || defaults.data(forKey: "chat-buddy:moments") != nil
+            || defaults.data(forKey: "chat-buddy:memories") != nil
+            || defaults.data(forKey: "chat-buddy:friends.groups") != nil {
+            return true
+        }
         let snap = snapshot()
         return snap.conversations + snap.messages + snap.moments + snap.memories + snap.contacts > 0
     }
@@ -123,11 +172,23 @@ public final class LegacyImporter {
         for key in legacyKeys {
             defaults.removeObject(forKey: key)
         }
-        // Older ad-hoc prefixes, kept for backward safety.
+        // Older ad-hoc prefixes, kept for backward safety while preserving API credentials.
+        let legacyPrefixes = [
+            "chatStore.",
+            "momentsStore.",
+            "memoryStore.",
+            "contactsStore.",
+        ]
+        let protectedMarkers = ["apiconfig", "apiprofiles", "apikey"]
         let mirror = defaults.dictionaryRepresentation()
-        for key in mirror.keys where key.hasPrefix("chatStore.") || key.hasPrefix("momentsStore.")
-            || key.hasPrefix("memoryStore.") || key.hasPrefix("contactsStore.") {
-            defaults.removeObject(forKey: key)
+        for key in mirror.keys {
+            let lower = key.lowercased()
+            if protectedMarkers.contains(where: { lower.contains($0) }) {
+                continue
+            }
+            if legacyPrefixes.contains(where: { key.hasPrefix($0) }) {
+                defaults.removeObject(forKey: key)
+            }
         }
     }
 }

@@ -66,14 +66,14 @@ struct LinkPreviewView: View {
     // MARK: - Static URL Detector
 
     /// Cached URL-detection regex (compilation is expensive; reuse across calls).
-    private static let urlRegex: NSRegularExpression = {
-        // swiftlint:disable:next force_try
-        try! NSRegularExpression(pattern: "https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+")
-    }()
+    private static let urlRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+"
+    )
 
     /// Extracts the first HTTP(S) URL from a text string.
     static func extractURL(from text: String) -> URL? {
-        guard let match = urlRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+        guard let regex = urlRegex,
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let range = Range(match.range, in: text) else {
             return nil
         }

@@ -214,4 +214,109 @@ final class EventApplierTests: XCTestCase {
         ), in: context)
         XCTAssertEqual(try context.fetch(FetchDescriptor<CachedConversationMember>()).count, 0)
     }
+
+    func testLateUpsertDoesNotResurrectTombstonedRows() throws {
+        let convJSON = """
+        {"id":"conv-1","socialGraphId":"graph-1","type":"direct","publicName":null,"createdByActorId":"actor-mira","status":"active","createdAt":"2026-09-24T09:00:00.000Z"}
+        """
+        let memberJSON = """
+        {"id":"member-1","conversationId":"conv-1","actorId":"actor-mira","status":"active","role":"member","invitedByActorId":null,"joinedAt":null,"leftAt":null,"lastReadSequence":1}
+        """
+        _ = try EventApplier.apply(envelope: envelope(
+            upserts: [
+                ("conversations", "conv-1", convJSON),
+                ("messages", "msg-1", messageJSON),
+                ("conversation_members", "member-1", memberJSON),
+            ]
+        ), in: context)
+        _ = try EventApplier.apply(envelope: envelope(
+            upserts: [],
+            tombstones: [
+                ("conversations", "conv-1"),
+                ("messages", "msg-1"),
+                ("conversation_members", "conv-1|actor-mira"),
+            ]
+        ), in: context)
+
+        XCTAssertEqual(try context.fetch(FetchDescriptor<CachedConversation>()).count, 0)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<CachedMessage>()).count, 0)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<CachedConversationMember>()).count, 0)
+
+        // Late out-of-order delta-sync upserts must not resurrect any tombstoned row.
+        _ = try EventApplier.apply(envelope: envelope(
+            upserts: [
+                ("conversations", "conv-1", convJSON),
+                ("messages", "msg-1", messageJSON),
+                ("conversation_members", "member-1", memberJSON),
+            ]
+        ), in: context)
+
+        XCTAssertEqual(try context.fetch(FetchDescriptor<CachedConversation>()).count, 0)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<CachedMessage>()).count, 0)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<CachedConversationMember>()).count, 0)
+    }
+
+    func testPendingOutboxReconciliationClearsInterimTombstoneAndAppliesServerRow() throws {
+        _ = try EventApplier.apply(envelope: envelope(upserts: [
+            ("messages", "msg-1", messageJSON),
+        ]), in: context)
+        _ = try EventApplier.apply(
+            envelope: envelope(upserts: [], tombstones: [("messages", "msg-1")]),
+            in: context,
+            pendingIdempotencyKeys: ["key-1"]
+        )
+        XCTAssertEqual(try context.fetch(FetchDescriptor<CachedTombstone>()).count, 1)
+
+        let reconciledJSON = messageJSON
+            .replacingOccurrences(of: "\"content\":\"hello\"", with: "\"content\":\"server confirmed\"")
+        let result = try EventApplier.apply(
+            envelope: envelope(upserts: [("messages", "msg-1", reconciledJSON)]),
+            in: context,
+            pendingIdempotencyKeys: ["key-1"]
+        )
+
+        XCTAssertEqual(result.reconciledIdempotencyKeys, ["key-1"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<CachedTombstone>()).count, 0)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<CachedMessage>()).first?.content, "server confirmed")
+    }
+
+    func testOutOfOrderOlderTombstoneDoesNotRegressDeletedAt() throws {
+        let newer = SyncCoordinator.ServerEnvelope(
+            cursor: "cursor-2",
+            upserts: [],
+            tombstones: [SyncTombstone(table: "messages", id: "msg-1", deletedAt: Date(timeIntervalSince1970: 500))],
+            serverTime: Date(timeIntervalSince1970: 500),
+            hasMore: false
+        )
+        let older = SyncCoordinator.ServerEnvelope(
+            cursor: "cursor-3",
+            upserts: [],
+            tombstones: [SyncTombstone(table: "messages", id: "msg-1", deletedAt: Date(timeIntervalSince1970: 100))],
+            serverTime: Date(timeIntervalSince1970: 510),
+            hasMore: false
+        )
+        _ = try EventApplier.apply(envelope: newer, in: context)
+        _ = try EventApplier.apply(envelope: older, in: context)
+
+        let tomb = try context.fetch(FetchDescriptor<CachedTombstone>()).first
+        XCTAssertEqual(tomb?.deletedAt, Date(timeIntervalSince1970: 500))
+    }
+
+    func testSoftDeletedMessageUpsertUpdatesExistingCachedRowDeletedAt() throws {
+        _ = try EventApplier.apply(envelope: envelope(upserts: [
+            ("messages", "msg-1", messageJSON),
+        ]), in: context)
+        XCTAssertNil(try context.fetch(FetchDescriptor<CachedMessage>()).first?.deletedAt)
+        XCTAssertEqual(ConversationCacheQueries(context: context).messages(conversationId: "conv-1").count, 1)
+
+        let softDeletedJSON = messageJSON
+            .replacingOccurrences(of: "\"deletedAt\":null", with: "\"deletedAt\":\"2026-09-24T12:00:00.000Z\"")
+        _ = try EventApplier.apply(envelope: envelope(upserts: [
+            ("messages", "msg-1", softDeletedJSON),
+        ]), in: context)
+
+        let cached = try context.fetch(FetchDescriptor<CachedMessage>()).first
+        XCTAssertNotNil(cached?.deletedAt)
+        XCTAssertTrue(ConversationCacheQueries(context: context).messages(conversationId: "conv-1").isEmpty)
+    }
 }

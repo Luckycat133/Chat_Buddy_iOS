@@ -152,4 +152,19 @@ nonisolated final class RealtimeClientLifecycleTests: XCTestCase {
             await client.disconnect(); await token.release(); await opening.value
             XCTAssertTrue(sockets.all.isEmpty)
     }
+
+    @MainActor
+    func testMalformedEnvelopeTriggersGapSync() async throws {
+        var gapCount = 0
+        let client = RealtimeClient(
+            environment: .development,
+            accessToken: { "fixture-token" },
+            makeSocket: { _ in RealtimeStubSocket() },
+            sleep: { _ in },
+            onEvent: { _ in },
+            onGap: { gapCount += 1 },
+        )
+        await client.handle(data: Data("not-json".utf8))
+        XCTAssertEqual(gapCount, 1)
+    }
 }

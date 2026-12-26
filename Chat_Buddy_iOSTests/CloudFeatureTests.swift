@@ -357,4 +357,99 @@ final class CloudFeatureTests: XCTestCase {
         )
         XCTAssertEqual(OutboxStore.conversationId(fromPath: "/v1/other"), "")
     }
+
+    // MARK: ToolExecutorService URL/size guards & parsing
+
+    func testToolExecutorServiceEmptyQueryReturnsGuardMessage() async throws {
+        let executor = ToolExecutorService()
+        let output = try await WebSearchTool().execute(arguments: "   \n  ")
+        XCTAssertEqual(output, "No query provided.")
+        _ = executor
+    }
+
+    func testToolExecutorServiceRejectsOversizedResponse() async throws {
+        let sessionId = UUID().uuidString
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FeatureStubURLProtocol.self]
+        config.httpAdditionalHeaders = [FeatureStubURLProtocol.sessionHeader: sessionId]
+        let session = URLSession(configuration: config)
+
+        FeatureStubURLProtocol.registerHandler(for: sessionId) { request in
+            let url = try XCTUnwrap(request.url)
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Length": "2097152"]
+            )!
+            return (Data(repeating: 0x7B, count: 16), response)
+        }
+        defer { FeatureStubURLProtocol.unregisterHandler(for: sessionId) }
+
+        let tool = WebSearchTool(session: session)
+        let result = try await tool.execute(arguments: "swift concurrency")
+        XCTAssertEqual(result, "Search response exceeded size limit.")
+    }
+
+    func testToolExecutorServiceProcessResponseHandlesUnknownTool() async {
+        let executor = ToolExecutorService()
+        let (cleaned, executions) = await executor.processResponse("Before [TOOL: nonexistent_tool]arg[/TOOL] after")
+        XCTAssertEqual(executions.count, 1)
+        XCTAssertTrue(executions[0].isError)
+        XCTAssertEqual(executions[0].toolName, "nonexistent_tool")
+        XCTAssertTrue(cleaned.contains("Unknown tool: nonexistent_tool"))
+    }
+}
+
+private final class FeatureStubURLProtocol: URLProtocol {
+    static let sessionHeader = "X-Stub-Session-ID"
+
+    private final class Registry: @unchecked Sendable {
+        let lock = NSLock()
+        var handlers: [String: (URLRequest) throws -> (Data, URLResponse)] = [:]
+    }
+
+    private static let registry = Registry()
+
+    static func registerHandler(
+        for sessionId: String,
+        handler: @escaping (URLRequest) throws -> (Data, URLResponse)
+    ) {
+        registry.lock.lock()
+        defer { registry.lock.unlock() }
+        registry.handlers[sessionId] = handler
+    }
+
+    static func unregisterHandler(for sessionId: String) {
+        registry.lock.lock()
+        defer { registry.lock.unlock() }
+        registry.handlers.removeValue(forKey: sessionId)
+    }
+
+    private static func lookupHandler(for request: URLRequest) -> ((URLRequest) throws -> (Data, URLResponse))? {
+        guard let sessionId = request.value(forHTTPHeaderField: sessionHeader) else { return nil }
+        registry.lock.lock()
+        defer { registry.lock.unlock() }
+        return registry.handlers[sessionId]
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let handler = Self.lookupHandler(for: request) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        do {
+            let (data, response) = try handler(request)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
 }

@@ -25,13 +25,15 @@ struct PortablePreferences: Codable, Equatable {
         animationIntensity = theme.animationIntensity
     }
 
+    private static let decoder = JSONDecoder()
+
     static func decodeIfPresent(_ data: Data) throws -> PortablePreferences? {
         let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard object?["format"] as? String == identifier, let object else { return nil }
         guard Set(object.keys) == keys else {
             throw DataImportError(message: "Unsupported portable preferences fields.")
         }
-        let result = try JSONDecoder().decode(Self.self, from: data)
+        let result = try decoder.decode(Self.self, from: data)
         guard result.version == 1, ["system", "en", "zh"].contains(result.uiLanguage) else {
             throw DataImportError(message: "Unsupported portable preferences version or language.")
         }

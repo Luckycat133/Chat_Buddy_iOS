@@ -43,8 +43,18 @@ import Foundation
         )
     }
 
+    /// Async export path that drains in-flight `StorageService` writes before encoding.
+    func exportDataAsync(includeSensitiveData: Bool) async throws -> Data {
+        try await DataExporter.exportToDataAsync(
+            configStore: configStore,
+            includeSensitiveData: includeSensitiveData
+        )
+    }
+
+    private static let preferencesEncoder = JSONEncoder()
+
     func exportPortablePreferences() throws -> Data {
-        try JSONEncoder().encode(PortablePreferences(localization: localization, theme: themeManager))
+        try Self.preferencesEncoder.encode(PortablePreferences(localization: localization, theme: themeManager))
     }
 
     /// Imports a backup blob, applying it to all wired managers and reloading stores.

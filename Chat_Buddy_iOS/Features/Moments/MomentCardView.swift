@@ -103,43 +103,120 @@ struct MomentCardView: View {
 
     private func singlePhoto(_ filename: String) -> some View {
         let url = store.imageURL(for: filename)
-        return Group {
-            #if os(iOS)
-            if let data = try? Data(contentsOf: url),
-               let ui = UIImage(data: data) {
-                Image(uiImage: ui)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: 220)
-                    .clipped()
-            } else {
-                Color.gray.opacity(0.2).frame(height: 160)
-            }
-            #else
-            Color.gray.opacity(0.2).frame(height: 160)
-            #endif
-        }
+        return AsyncMomentPhotoView(url: url, maxPixelSize: 880, height: 220, fallbackHeight: 160)
     }
 
     private func gridPhoto(_ filename: String) -> some View {
         let url = store.imageURL(for: filename)
-        return Group {
-            #if os(iOS)
-            if let data = try? Data(contentsOf: url),
-               let ui = UIImage(data: data) {
-                Image(uiImage: ui)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: 110)
-                    .clipped()
-            } else {
-                Color.gray.opacity(0.2).frame(height: 110)
+        return AsyncMomentPhotoView(url: url, maxPixelSize: 520, height: 110, fallbackHeight: 110)
+    }
+
+    #if os(iOS)
+    private struct AsyncMomentPhotoView: View {
+        let url: URL
+        let maxPixelSize: CGFloat
+        let height: CGFloat
+        let fallbackHeight: CGFloat
+
+        @State private var image: UIImage?
+
+        var body: some View {
+            Group {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: height)
+                        .clipped()
+                } else {
+                    Color.gray.opacity(0.2)
+                        .frame(height: fallbackHeight)
+                }
             }
-            #else
-            Color.gray.opacity(0.2).frame(height: 110)
-            #endif
+            .task(id: url) {
+                let cacheKey = "\(url.absoluteString)#\(Int(maxPixelSize))" as NSString
+                if let cached = MomentCardView.imageCache.object(forKey: cacheKey) {
+                    image = cached
+                    return
+                }
+                let loaded: UIImage? = await MomentCardView.loadDownsampledImageCoalesced(at: url, maxPixelSize: maxPixelSize)
+                guard !Task.isCancelled else { return }
+                if let loaded {
+                    let cost = loaded.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+                    MomentCardView.imageCache.setObject(loaded, forKey: cacheKey, cost: cost)
+                    image = loaded
+                }
+            }
         }
     }
+
+    private static let imageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 96
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    private static let decodeCoordinator = DecodeCoordinator()
+
+    private actor DecodeCoordinator {
+        private var inFlightTasks: [String: Task<UIImage?, Never>] = [:]
+        private var inFlightWaiters: [String: Int] = [:]
+
+        func loadDownsampledImageCoalesced(at url: URL, maxPixelSize: CGFloat) async -> UIImage? {
+            let key = "\(url.absoluteString)#\(Int(maxPixelSize))"
+            let task: Task<UIImage?, Never>
+            if let existing = inFlightTasks[key] {
+                task = existing
+            } else {
+                let targetURL = url
+                let maxDimension = maxPixelSize
+                let created = Task.detached(priority: .utility) {
+                    MomentCardView.loadDownsampledImage(at: targetURL, maxPixelSize: maxDimension)
+                }
+                inFlightTasks[key] = created
+                task = created
+            }
+            inFlightWaiters[key, default: 0] += 1
+            defer {
+                let remaining = (inFlightWaiters[key] ?? 1) - 1
+                if remaining <= 0 {
+                    inFlightWaiters.removeValue(forKey: key)
+                    if inFlightTasks[key] == task {
+                        inFlightTasks.removeValue(forKey: key)
+                    }
+                } else {
+                    inFlightWaiters[key] = remaining
+                }
+            }
+            return await task.value
+        }
+    }
+
+    private static func loadDownsampledImageCoalesced(at url: URL, maxPixelSize: CGFloat) async -> UIImage? {
+        await decodeCoordinator.loadDownsampledImageCoalesced(at: url, maxPixelSize: maxPixelSize)
+    }
+
+    private nonisolated static func loadDownsampledImage(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
+        guard url.isFileURL else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) else {
+            return nil
+        }
+        let downsampleOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, downsampleOptions as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage)
+    }
+    #endif
 
     // MARK: - Location
 

@@ -145,7 +145,7 @@ enum ConversationOutboxTransport {
             )
         }
         try lifetime.performIfActive {
-            outbox.markSending(id: entry.id)
+            try outbox.markSending(id: entry.id)
         }
         do {
             let endpoint = Endpoints.sendMessage(
@@ -159,7 +159,7 @@ enum ConversationOutboxTransport {
                 as: OutboxAcceptedMessageResponse.self,
             )
             try lifetime.performIfActive {
-                outbox.markAccepted(id: entry.id)
+                try outbox.markAccepted(id: entry.id)
             }
             return ConversationRepository.SendResult(
                 accepted: true,
@@ -169,7 +169,7 @@ enum ConversationOutboxTransport {
             )
         } catch let error as APIError where error.isConflict {
             try lifetime.performIfActive {
-                outbox.markConflict(id: entry.id)
+                try outbox.markConflict(id: entry.id)
             }
             return ConversationRepository.SendResult(
                 accepted: false,
@@ -179,7 +179,7 @@ enum ConversationOutboxTransport {
             )
         } catch {
             if lifetime.isScopeActive {
-                outbox.markFailed(id: entry.id, error: String(describing: error))
+                try? outbox.markFailed(id: entry.id, error: String(describing: error))
             }
             throw error
         }

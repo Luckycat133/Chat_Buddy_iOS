@@ -26,6 +26,7 @@ public enum EventApplier {
     ) throws -> ApplyResult {
         var reconciled: Set<String> = []
         var skipped: Set<String> = []
+        let decoder = makePayloadDecoder()
 
         for upsert in envelope.upserts {
             guard let table = SyncTable(rawValue: upsert.table) else {
@@ -35,6 +36,7 @@ public enum EventApplier {
             if let reconciledKey = try applyUpsert(
                 upsert,
                 table: table,
+                decoder: decoder,
                 in: context,
                 pendingIdempotencyKeys: pendingIdempotencyKeys,
             ) {
@@ -61,20 +63,30 @@ public enum EventApplier {
     private static func applyUpsert(
         _ upsert: SyncUpsert,
         table: SyncTable,
+        decoder: JSONDecoder,
         in context: ModelContext,
         pendingIdempotencyKeys: Set<String>,
     ) throws -> String? {
+        if table != .messages,
+           try SyncTombstoneBook.hasActive(table: table.rawValue, rowId: upsert.id, in: context) {
+            return nil
+        }
+
         switch table {
         case .actors:
-            let dto = try decode(RemoteActorDTO.self, upsert: upsert)
+            let dto = try decode(RemoteActorDTO.self, upsert: upsert, decoder: decoder)
             applyActor(dto, existing: try CachedEntityStore.fetchActor(id: upsert.id, in: context), in: context)
             return nil
         case .conversations:
-            let dto = try decode(RemoteConversationDTO.self, upsert: upsert)
+            let dto = try decode(RemoteConversationDTO.self, upsert: upsert, decoder: decoder)
             try applyConversation(dto, in: context)
             return nil
         case .conversationMembers:
-            let dto = try decode(RemoteConversationMemberDTO.self, upsert: upsert)
+            let dto = try decode(RemoteConversationMemberDTO.self, upsert: upsert, decoder: decoder)
+            let compositeId = "\(dto.conversationId)|\(dto.actorId)"
+            if try SyncTombstoneBook.hasActive(table: table.rawValue, rowId: compositeId, in: context) {
+                return nil
+            }
             CachedEntityStore.upsertModel(
                 existing: try CachedEntityStore.fetchMember(
                     conversationId: dto.conversationId,
@@ -87,18 +99,25 @@ public enum EventApplier {
             )
             return nil
         case .messages:
-            let dto = try decode(RemoteMessageDTO.self, upsert: upsert)
+            let dto = try decode(RemoteMessageDTO.self, upsert: upsert, decoder: decoder)
             let decision = ConflictResolver.resolveUpsert(
                 messageClientIdempotencyKey: dto.clientIdempotencyKey,
                 pendingIdempotencyKeys: pendingIdempotencyKeys,
             )
-            applyMessage(dto, existing: try CachedEntityStore.fetchMessage(id: upsert.id, in: context), in: context)
-            if case .applyServerAndReconcileOutbox(let key) = decision {
+            switch decision {
+            case .applyServerAndReconcileOutbox(let key):
+                try SyncTombstoneBook.clearActive(table: table.rawValue, rowId: upsert.id, in: context)
+                applyMessage(dto, existing: try CachedEntityStore.fetchMessage(id: upsert.id, in: context), in: context)
                 return key
+            case .applyServer, .keepLocal, .deleteRow:
+                if try SyncTombstoneBook.hasActive(table: table.rawValue, rowId: upsert.id, in: context) {
+                    return nil
+                }
+                applyMessage(dto, existing: try CachedEntityStore.fetchMessage(id: upsert.id, in: context), in: context)
+                return nil
             }
-            return nil
         case .messageBursts:
-            let dto = try decode(RemoteMessageBurstDTO.self, upsert: upsert)
+            let dto = try decode(RemoteMessageBurstDTO.self, upsert: upsert, decoder: decoder)
             CachedEntityStore.upsertModel(
                 existing: try CachedEntityStore.fetchMessageBurst(id: upsert.id, in: context),
                 make: { CachedMessageBurst(remote: dto) },
@@ -107,7 +126,7 @@ public enum EventApplier {
             )
             return nil
         case .moments:
-            let dto = try decode(RemoteMomentDTO.self, upsert: upsert)
+            let dto = try decode(RemoteMomentDTO.self, upsert: upsert, decoder: decoder)
             CachedEntityStore.upsertModel(
                 existing: try CachedEntityStore.fetchMoment(id: upsert.id, in: context),
                 make: { CachedMoment(remote: dto) },
@@ -116,7 +135,7 @@ public enum EventApplier {
             )
             return nil
         case .momentInteractions:
-            let dto = try decode(RemoteMomentInteractionDTO.self, upsert: upsert)
+            let dto = try decode(RemoteMomentInteractionDTO.self, upsert: upsert, decoder: decoder)
             CachedEntityStore.upsertModel(
                 existing: try CachedEntityStore.fetchMomentInteraction(id: upsert.id, in: context),
                 make: { CachedMomentInteraction(remote: dto) },
@@ -125,7 +144,7 @@ public enum EventApplier {
             )
             return nil
         case .friendRequests:
-            let dto = try decode(RemoteFriendRequestDTO.self, upsert: upsert)
+            let dto = try decode(RemoteFriendRequestDTO.self, upsert: upsert, decoder: decoder)
             applyFriendRequest(
                 dto,
                 existing: try CachedEntityStore.fetchFriendRequest(id: upsert.id, in: context),
@@ -133,7 +152,7 @@ public enum EventApplier {
             )
             return nil
         case .relationships:
-            let dto = try decode(RemoteRelationshipDTO.self, upsert: upsert)
+            let dto = try decode(RemoteRelationshipDTO.self, upsert: upsert, decoder: decoder)
             applyRelationship(
                 dto,
                 existing: try CachedEntityStore.fetchRelationship(id: upsert.id, in: context),
@@ -141,7 +160,7 @@ public enum EventApplier {
             )
             return nil
         case .groupInvitations:
-            let dto = try decode(RemoteGroupInvitationDTO.self, upsert: upsert)
+            let dto = try decode(RemoteGroupInvitationDTO.self, upsert: upsert, decoder: decoder)
             CachedEntityStore.upsertModel(
                 existing: try CachedEntityStore.fetchGroupInvitation(id: upsert.id, in: context),
                 make: { CachedGroupInvitation(remote: dto) },
@@ -150,7 +169,7 @@ public enum EventApplier {
             )
             return nil
         case .memoryItems:
-            let dto = try decode(RemoteMemoryItemDTO.self, upsert: upsert)
+            let dto = try decode(RemoteMemoryItemDTO.self, upsert: upsert, decoder: decoder)
             CachedEntityStore.upsertModel(
                 existing: try CachedEntityStore.fetchMemoryItem(id: upsert.id, in: context),
                 make: { CachedMemoryItem(remote: dto) },
@@ -159,7 +178,7 @@ public enum EventApplier {
             )
             return nil
         case .worldEvents:
-            let dto = try decode(RemoteWorldEventDTO.self, upsert: upsert)
+            let dto = try decode(RemoteWorldEventDTO.self, upsert: upsert, decoder: decoder)
             CachedEntityStore.upsertModel(
                 existing: try CachedEntityStore.fetchWorldEvent(id: upsert.id, in: context),
                 make: { CachedWorldEvent(remote: dto) },
@@ -326,10 +345,14 @@ public enum EventApplier {
         )
     }
 
-    private static func decode<T: Decodable>(_ type: T.Type, upsert: SyncUpsert) throws -> T {
+    private static func makePayloadDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601WithFractional
+        return decoder
+    }
+
+    private static func decode<T: Decodable>(_ type: T.Type, upsert: SyncUpsert, decoder: JSONDecoder) throws -> T {
         do {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601WithFractional
             return try decoder.decode(T.self, from: upsert.payload.data)
         } catch {
             logger.error(

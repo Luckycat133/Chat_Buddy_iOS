@@ -139,7 +139,9 @@ public actor ConversationRepository {
     }
 
     func listConversations(endpoint: APIEndpoint) async throws -> [ConversationListItem] {
+        try lifetime?.check()
         let response = try await http.get(endpoint, as: ConversationListWireResponse.self)
+        try lifetime?.check()
         return response.items.map {
             ConversationListItem(
                 id: $0.id,
@@ -158,10 +160,12 @@ public actor ConversationRepository {
         cursor: Int? = nil,
         limit: Int = ConversationPageCursor.livePageLimit,
     ) async throws -> [RemoteMessageDTO] {
+        try lifetime?.check()
         let response = try await http.get(
             Endpoints.messages(conversationId: conversationId, cursor: cursor, limit: limit),
             as: MessageListWireResponse.self,
         )
+        try lifetime?.check()
         return response.items
     }
 
@@ -170,6 +174,7 @@ public actor ConversationRepository {
         purpose: String?,
         inviteeActorIds: [String] = [],
     ) async throws -> CreateGroupResult {
+        try lifetime?.check()
         let response = try await http.send(
             Endpoints.conversations,
             method: "POST",
@@ -181,36 +186,43 @@ public actor ConversationRepository {
             ),
             as: CreateGroupWireResponse.self,
         )
+        try lifetime?.check()
         return CreateGroupResult(conversationId: response.id, status: response.status ?? "pending")
     }
 
     public func invite(conversationId: String, inviteeActorId: String) async throws -> String {
+        try lifetime?.check()
         let response = try await http.send(
             Endpoints.groupInvitations(conversationId: conversationId),
             method: "POST",
             body: InviteActorWireBody(inviteeActorId: inviteeActorId),
             as: InviteActorWireResponse.self,
         )
+        try lifetime?.check()
         return response.id
     }
 
     public func decideInvitation(id: String, accept: Bool) async throws -> String {
+        try lifetime?.check()
         let response = try await http.send(
             Endpoints.invitationDecision(id: id),
             method: "POST",
             body: InvitationDecisionWireBody(decision: accept ? "accepted" : "declined"),
             as: InvitationDecisionWireResponse.self,
         )
+        try lifetime?.check()
         return response.status
     }
 
     public func closeBurst(conversationId: String) async throws {
+        try lifetime?.check()
         _ = try await http.send(
             Endpoints.closeBurst(conversationId: conversationId),
             method: "POST",
             body: Optional<EmptyBody>.none,
             as: CloseBurstWireResponse.self,
         )
+        try lifetime?.check()
     }
 
     // MARK: - Archive merge readback & reconciliation

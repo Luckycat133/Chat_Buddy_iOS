@@ -16,27 +16,98 @@ struct WebSearchTool: AITool {
     let name = "web_search"
     let description = "Search the web for up-to-date information. Use when asked about current events, facts, or anything requiring fresh data. Arguments: plain search query string."
 
+    private static let allowedHost = "api.duckduckgo.com"
+    private static let maxResponseBytes = 1_048_576 // 1 MB cap
+    private static let requestTimeout: TimeInterval = 15
+
+    private let session: URLSession
+    private let ownsSession: Bool
+
+    init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+            self.ownsSession = false
+        } else {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = Self.requestTimeout
+            config.timeoutIntervalForResource = Self.requestTimeout * 2
+            config.waitsForConnectivity = false
+            self.session = URLSession(configuration: config)
+            self.ownsSession = true
+        }
+    }
+
     func execute(arguments: String) async throws -> String {
+        defer {
+            if ownsSession {
+                session.invalidateAndCancel()
+            }
+        }
         let query = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return "No query provided." }
 
         // DuckDuckGo Instant Answer API — free, no auth
-        var components = URLComponents(string: "https://api.duckduckgo.com/")!
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = Self.allowedHost
+        components.path = "/"
         components.queryItems = [
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "format", value: "json"),
             URLQueryItem(name: "no_html", value: "1"),
             URLQueryItem(name: "skip_disambig", value: "1"),
         ]
-        guard let url = components.url else { return "Invalid search query." }
+        guard let url = components.url,
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == Self.allowedHost else {
+            return "Invalid search query."
+        }
 
-        let (data, response) = try await URLSession.shared.data(from: url)
+        var request = URLRequest(url: url, timeoutInterval: Self.requestTimeout)
+        request.httpMethod = "GET"
+
+        let (asyncBytes, response) = try await session.bytes(for: request)
         guard let httpResponse = response as? HTTPURLResponse,
               httpResponse.statusCode == 200 else {
             return "Search service temporarily unavailable."
         }
 
-        let decoded = try JSONDecoder().decode(DDGResponse.self, from: data)
+        if httpResponse.expectedContentLength > Self.maxResponseBytes {
+            return "Search response exceeded size limit."
+        }
+
+        let initialCapacity = httpResponse.expectedContentLength > 0
+            ? min(Int(httpResponse.expectedContentLength), Self.maxResponseBytes)
+            : 65_536
+        var data = Data()
+        data.reserveCapacity(initialCapacity)
+
+        let chunkSize = 16_384
+        var chunk = Data()
+        chunk.reserveCapacity(chunkSize)
+        var iterator = asyncBytes.makeAsyncIterator()
+        while let byte = try await iterator.next() {
+            try Task.checkCancellation()
+            let projectedBytes = data.count + chunk.count + 1
+            guard projectedBytes <= Self.maxResponseBytes else {
+                return "Search response exceeded size limit."
+            }
+            chunk.append(byte)
+            if chunk.count == chunkSize {
+                data.append(chunk)
+                chunk.removeAll(keepingCapacity: true)
+            }
+        }
+        if !chunk.isEmpty {
+            try Task.checkCancellation()
+            guard data.count + chunk.count <= Self.maxResponseBytes else {
+                return "Search response exceeded size limit."
+            }
+            data.append(chunk)
+        }
+
+        let decoder = JSONDecoder()
+        let decoded = try decoder.decode(DDGResponse.self, from: data)
         return decoded.summary
     }
 

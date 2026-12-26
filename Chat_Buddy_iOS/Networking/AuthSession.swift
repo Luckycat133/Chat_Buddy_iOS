@@ -50,34 +50,50 @@ public actor AuthSession {
     // MARK: Token accessors
 
     public func currentAccessToken() async -> String? {
+        resolveAccessToken(forAccountId: nil)
+    }
+
+    public func currentAccessToken(forAccountId accountId: String?) async -> String? {
+        resolveAccessToken(forAccountId: accountId)
+    }
+
+    private func resolveAccessToken(forAccountId accountId: String?) -> String? {
+        guard reloadAllowed else { return nil }
         if let cached = cachedAccessToken, let expires = cachedAccessExpiresAt, expires > Date() {
+            guard accountId == nil || cachedAccountId == accountId else { return nil }
             return cached
         }
         load()
-        return cachedAccessToken
-    }
-
-    func currentAccessToken(forAccountId accountId: String?) async -> String? {
-        if cachedAccessToken == nil { load() }
+        guard reloadAllowed,
+              let cached = cachedAccessToken,
+              let expires = cachedAccessExpiresAt,
+              expires > Date()
+        else {
+            return nil
+        }
         guard accountId == nil || cachedAccountId == accountId else { return nil }
-        return cachedAccessToken
+        return cached
     }
 
     public func currentRefreshToken() async -> String? {
+        guard reloadAllowed else { return nil }
         // Load-from-Keychain first when the cache is cold. The former
         // `cachedRefreshToken ?? (await load()).refresh` placed `await`
         // inside an autoclosure, which is a type error.
         if cachedRefreshToken == nil {
             load()
         }
+        guard reloadAllowed else { return nil }
         return cachedRefreshToken
     }
     public func currentActorId() async -> String? { cachedActorId }
     public func currentAccountId() async -> String? { cachedAccountId }
 
     public func currentSession() async -> SessionSnapshot? {
+        guard reloadAllowed else { return nil }
         if cachedAccessToken == nil { load() }
-        guard let access = cachedAccessToken, let refresh = cachedRefreshToken,
+        guard reloadAllowed,
+              let access = cachedAccessToken, let refresh = cachedRefreshToken,
               let accountId = cachedAccountId, let actorId = cachedActorId,
               let expiry = cachedAccessExpiresAt
         else { return nil }
@@ -153,6 +169,7 @@ public actor AuthSession {
     // existing StoredSession payload keeps decoding across app updates).
 
     public func storeAppleSubject(_ subject: String) async {
+        guard reloadAllowed else { return }
         do {
             try keychain.write(
                 account: appleSubjectAccount,
@@ -182,7 +199,11 @@ public actor AuthSession {
 
     public func clearAppleSubject() async {
         cachedAppleSubject = nil
-        try? keychain.delete(account: appleSubjectAccount, service: service)
+        do {
+            try keychain.delete(account: appleSubjectAccount, service: service)
+        } catch {
+            logger.error("apple subject delete failed: \(String(describing: error), privacy: .public)")
+        }
     }
 
     // MARK: Persistence
@@ -290,6 +311,9 @@ public nonisolated final class KeychainStore: @unchecked Sendable {
         self.serviceName = serviceName
     }
 
+    /// Effective service name for callers that omit an explicit service override.
+    var effectiveServiceName: String { serviceName }
+
     public nonisolated enum KeychainError: Error, Sendable {
         case unhandled(OSStatus)
         case decode(String)
@@ -300,6 +324,17 @@ public nonisolated final class KeychainStore: @unchecked Sendable {
         case afterFirstUnlock
         case afterFirstUnlockThisDeviceOnly
         case whenUnlockedThisDeviceOnly
+
+        var secAccessible: CFString {
+            switch self {
+            case .afterFirstUnlock:
+                return kSecAttrAccessibleAfterFirstUnlock
+            case .afterFirstUnlockThisDeviceOnly:
+                return kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            case .whenUnlockedThisDeviceOnly:
+                return kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            }
+        }
     }
 
     public func write<Value: Encodable>(
@@ -308,16 +343,37 @@ public nonisolated final class KeychainStore: @unchecked Sendable {
         value: Value,
         accessControl: AccessControl = .afterFirstUnlockThisDeviceOnly,
     ) throws {
-        let data = try JSONEncoder().encode(value)
-        let query: [String: Any] = [
+        let data = try encodeJSON(value)
+        let query = baseQuery(account: account, service: service)
+        let update: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: accessControl.secAccessible,
+        ]
+        try upsertItem(query: query, update: update)
+    }
+
+    public func read<Value: Decodable>(
+        account: String,
+        service: String,
+        as _: Value.Type,
+    ) throws -> Value {
+        let data = try copyItemData(query: baseQuery(account: account, service: service))
+        return try decodeJSON(data, as: Value.self)
+    }
+
+    public func delete(account: String, service: String) throws {
+        try deleteItem(query: baseQuery(account: account, service: service))
+    }
+
+    private func baseQuery(account: String, service: String) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        let update: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: accessibleAttribute(accessControl),
-        ]
+    }
+
+    private func upsertItem(query: [String: Any], update: [String: Any]) throws {
         let updated = SecItemUpdate(query as CFDictionary, update as CFDictionary)
         if updated == errSecSuccess { return }
         guard updated == errSecItemNotFound else { throw KeychainError.unhandled(updated) }
@@ -328,53 +384,41 @@ public nonisolated final class KeychainStore: @unchecked Sendable {
         }
     }
 
-    public func read<Value: Decodable>(
-        account: String,
-        service: String,
-        as _: Value.Type,
-    ) throws -> Value {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+    private func copyItemData(query: [String: Any]) throws -> Data {
+        var matchQuery = query
+        matchQuery[kSecReturnData as String] = true
+        matchQuery[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let status = SecItemCopyMatching(matchQuery as CFDictionary, &item)
         guard status == errSecSuccess else {
             throw KeychainError.unhandled(status)
         }
         guard let data = item as? Data else {
             throw KeychainError.decode("missing data")
         }
-        do {
-            return try JSONDecoder().decode(Value.self, from: data)
-        } catch {
-            throw KeychainError.decode(String(describing: error))
-        }
+        return data
     }
 
-    public func delete(account: String, service: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
+    private func deleteItem(query: [String: Any]) throws {
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.unhandled(status)
         }
     }
 
-    private func accessibleAttribute(_ mode: AccessControl) -> CFString {
-        switch mode {
-        case .afterFirstUnlock:
-            return kSecAttrAccessibleAfterFirstUnlock
-        case .afterFirstUnlockThisDeviceOnly:
-            return kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        case .whenUnlockedThisDeviceOnly:
-            return kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    private func encodeJSON<Value: Encodable>(_ value: Value) throws -> Data {
+        do {
+            return try JSONEncoder().encode(value)
+        } catch {
+            throw KeychainError.encode(String(describing: error))
+        }
+    }
+
+    private func decodeJSON<Value: Decodable>(_ data: Data, as _: Value.Type) throws -> Value {
+        do {
+            return try JSONDecoder().decode(Value.self, from: data)
+        } catch {
+            throw KeychainError.decode(String(describing: error))
         }
     }
 }

@@ -28,18 +28,18 @@ public final class CloudAppState: ObservableObject {
         case localCleanupFailed
     }
 
-    @Published public private(set) var stage: BootStage = .loading
+    @Published public internal(set) var stage: BootStage = .loading
     @Published public private(set) var environment: AppEnvironment
-    @Published public private(set) var errorMessage: String?
-    @Published public private(set) var lastRealtimeEvent: RealtimeClient.RealtimeEvent?
+    @Published public internal(set) var errorMessage: String?
+    @Published public internal(set) var lastRealtimeEvent: RealtimeClient.RealtimeEvent?
     @Published public var selectedTab: CloudAppTab = CloudAppTab.defaultTab {
         didSet {
             deviceSettings.write(.lastSelectedTab, value: selectedTab.rawValue)
         }
     }
     @Published public var pendingDeepLink: DeepLinkRouter.PendingRoute?
-    @Published public private(set) var accountDeletion: AccountDeletion = .idle
-    @Published public private(set) var sessionGeneration = UUID()
+    @Published public internal(set) var accountDeletion: AccountDeletion = .idle
+    @Published public internal(set) var sessionGeneration = UUID()
     @Published private(set) var archiveMergeRevision = UUID()
 
     public var container: ModelContainer { scope.container }
@@ -62,21 +62,24 @@ public final class CloudAppState: ObservableObject {
     public let legacyImporter: LegacyImporter
     public let deviceSettings: DeviceSettingsStore
 
-    private let logger = CloudLogger.auth
-    private let unauthenticatedContainer: ModelContainer
-    private let makeAccountContainer: (String) throws -> ModelContainer
-    private let urlSession: URLSession?
-    private let enablePush: Bool
-    private let enableRealtime: Bool
-    private var scope: CloudAccountScope
-    private var changingSession = false
-    private var revocationPending = false
-    private var pushBootstrapped = false
+    let logger = CloudLogger.auth
+    let unauthenticatedContainer: ModelContainer
+    let makeAccountContainer: (String) throws -> ModelContainer
+    let urlSession: URLSession?
+    let enablePush: Bool
+    let enableRealtime: Bool
+    var scope: CloudAccountScope
+    var changingSession = false
+    var revocationPending = false
+    var pushBootstrapped = false
+    var pendingPushRoute: PushRoute?
+    var syncTask: Task<Void, Never>?
 
     /// Non-isolated teardown on purpose — see `LegacyImporter.nonisolated deinit`
     /// (isolated deinit + release from an async frame = double free).
     nonisolated deinit {}
 
+    @MainActor
     public convenience init(
         environment: AppEnvironment = .resolve(),
         container: ModelContainer? = nil,
@@ -133,7 +136,7 @@ public final class CloudAppState: ObservableObject {
         candidate == sessionGeneration
     }
 
-    private func isCurrentLifetime(_ lifetime: CloudAccountLifetime) -> Bool {
+    func isCurrentLifetime(_ lifetime: CloudAccountLifetime) -> Bool {
         scope.lifetime === lifetime && lifetime.isActive
     }
 
@@ -168,31 +171,49 @@ public final class CloudAppState: ObservableObject {
         guard let accountId = current.accountId,
               current.lifetime.isActive,
               accountDeletion != .submitting else { return }
-        do {
-            try await current.sync.initialSync(accountId: accountId)
-            try current.lifetime.check()
-            if enableRealtime { await current.realtime.connect() }
-            try current.lifetime.check()
-            if stage == .loading || stage == .offline {
-                await routeAfterSync()
+        let generation = sessionGeneration
+        syncTask?.cancel()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await current.sync.initialSync(accountId: accountId)
+                try current.lifetime.check()
+                try Task.checkCancellation()
+                if enableRealtime { await current.realtime.connect() }
+                try current.lifetime.check()
+                try Task.checkCancellation()
+                if self.isCurrentGeneration(generation), self.isCurrentLifetime(current.lifetime), self.stage == .loading || self.stage == .offline {
+                    await self.routeAfterSync()
+                }
+            } catch {
+                guard current.lifetime.isActive, !Task.isCancelled, self.isCurrentGeneration(generation), self.isCurrentLifetime(current.lifetime) else { return }
+                self.logger.notice("initial sync failed: \(String(describing: error), privacy: .private)")
+                self.errorMessage = "cloud_sync_unavailable"
+                self.stage = .offline
             }
-        } catch {
-            guard current.lifetime.isActive, !Task.isCancelled else { return }
-            logger.notice("initial sync failed: \(String(describing: error), privacy: .private)")
-            errorMessage = "cloud_sync_unavailable"
-            stage = .offline
+        }
+        syncTask = task
+        await task.value
+        if syncTask == task {
+            syncTask = nil
         }
     }
 
     func routeAfterSync() async {
         let current = scope
-        guard current.isAuthenticatedActive else { return }
+        let generation = sessionGeneration
+        guard current.isAuthenticatedActive, isCurrentGeneration(generation) else { return }
         do {
-            stage = try await current.resolvePostSyncStage()
+            let resolvedStage = try await current.resolvePostSyncStage()
+            guard isCurrentGeneration(generation), isCurrentLifetime(current.lifetime), current.isAuthenticatedActive else { return }
+            stage = resolvedStage
             errorMessage = nil
-            if stage == .ready { await bootstrapPushIfReady() }
+            if stage == .ready {
+                await bootstrapPushIfReady()
+                consumePendingPushRouteIfReady()
+            }
         } catch {
-            guard current.lifetime.isActive else { return }
+            guard current.lifetime.isActive, isCurrentGeneration(generation) else { return }
             stage = .offline
             errorMessage = "cloud_onboarding_unavailable"
         }
@@ -202,6 +223,7 @@ public final class CloudAppState: ObservableObject {
         stage = newStage
         if newStage == .ready {
             Task { await bootstrapPushIfReady() }
+            consumePendingPushRouteIfReady()
         }
     }
 
@@ -220,25 +242,58 @@ public final class CloudAppState: ObservableObject {
     }
 
     private func bootstrapPushIfReady() async {
-        let lifetime = scope.lifetime
-        guard enablePush, scope.isAuthenticatedActive, !pushBootstrapped else { return }
-        pushBootstrapped = true
-        await push.bootstrap(shouldRegister: { lifetime.isActive }) { [weak self] route in
+        let currentScope = scope
+        let lifetime = currentScope.lifetime
+        let generation = sessionGeneration
+        guard enablePush, currentScope.isAuthenticatedActive, stage == .ready, !pushBootstrapped else { return }
+        await push.bootstrap(shouldRegister: { [weak self] in
+            guard let self else { return false }
+            return self.isCurrentGeneration(generation) && self.scope.lifetime === lifetime && lifetime.isActive
+        }) { [weak self] route in
             Task { @MainActor [weak self] in
-                guard lifetime.isActive else { return }
-                self?.applyPushRoute(route)
+                guard let self, self.isCurrentGeneration(generation), self.scope.lifetime === lifetime, lifetime.isActive else { return }
+                self.handleIncomingPushRoute(route)
             }
         }
+        guard isCurrentGeneration(generation),
+              scope.lifetime === lifetime,
+              lifetime.isActive,
+              scope.isAuthenticatedActive,
+              stage == .ready else { return }
+        pushBootstrapped = true
+    }
+
+    func handleIncomingPushRoute(_ route: PushRoute) {
+        guard scope.isAuthenticatedActive else { return }
+        pendingPushRoute = route
+        if stage == .ready {
+            consumePendingPushRouteIfReady()
+        }
+    }
+
+    private func consumePendingPushRouteIfReady() {
+        guard stage == .ready, let route = pendingPushRoute else { return }
+        pendingPushRoute = nil
+        applyPushRoute(route)
     }
 
     private func applyPushRoute(_ route: PushRoute) {
         switch route {
-        case .chat, .proactiveMessage:
+        case .chat(let conversationId):
             selectedTab = .chats
-        case .friendRequest, .groupInvitation:
+            pendingDeepLink = .chat(conversationId: conversationId)
+        case .proactiveMessage(let conversationId, _):
+            selectedTab = .chats
+            pendingDeepLink = .chat(conversationId: conversationId)
+        case .friendRequest(let requestId):
             selectedTab = .contacts
-        case .moment:
+            pendingDeepLink = .friendRequest(requestId: requestId)
+        case .groupInvitation(let invitationId):
+            selectedTab = .contacts
+            pendingDeepLink = .groupInvitation(invitationId: invitationId)
+        case .moment(let momentId):
             selectedTab = .moments
+            pendingDeepLink = .moment(momentId: momentId)
         }
     }
 
@@ -306,123 +361,6 @@ public final class CloudAppState: ObservableObject {
     func acceptSignIn(_ tokens: AuthTokens, generation: UUID, appleSubject: String? = nil) async throws {
         guard isCurrentGeneration(generation) else { throw CancellationError() }
         try await establishSession(accountId: tokens.accountId, tokens: tokens, appleSubject: appleSubject)
-    }
-
-    private func establishSession(accountId: String, tokens: AuthTokens?, appleSubject: String?) async throws {
-        guard !changingSession, accountDeletion != .submitting, !accountId.isEmpty else {
-            throw CancellationError()
-        }
-        let nextContainer = try makeAccountContainer(accountId)
-        changingSession = true
-        let next = CloudAccountScope(
-            accountId: accountId,
-            container: nextContainer,
-            environment: environment,
-            auth: auth,
-            urlSession: urlSession,
-        )
-        let previous = scope
-        previous.lifetime.end()
-        stage = .loading
-        clearAccountPresentation()
-        errorMessage = nil
-        accountDeletion = .idle
-        if enablePush, previous.accountId != nil { await push.unregister() }
-        await previous.stop()
-        if let tokens {
-            await auth.update(tokens: tokens)
-            if let appleSubject {
-                await auth.storeAppleSubject(appleSubject)
-            } else {
-                await auth.clearAppleSubject()
-            }
-        }
-        scope = next
-        await next.activateHandlers(
-            onEvent: { [weak self] event, lifetime in
-                await self?.handleRealtimeEvent(event, lifetime: lifetime)
-            },
-            onGap: { [weak self] lifetime in
-                await self?.handleRealtimeGap(lifetime: lifetime)
-            },
-            onRevoked: { [weak self] lifetime in
-                await self?.onSessionRevoked(lifetime: lifetime)
-            },
-        )
-        changingSession = false
-        await runInitialSync()
-    }
-
-    private func clearAccountPresentation() {
-        sessionGeneration = UUID()
-        lastRealtimeEvent = nil
-        pendingDeepLink = nil
-        router.pending = nil
-        revocationPending = false
-        pushBootstrapped = false
-        selectedTab = .chats
-    }
-
-    @discardableResult
-    public func deleteAccount() async -> Bool {
-        guard scope.accountId != nil, accountDeletion != .submitting, !changingSession else {
-            return false
-        }
-        accountDeletion = .submitting
-        let current = scope
-        guard await current.requestAccountDeletion() else {
-            accountDeletion = .requestFailed
-            logger.notice("account deletion was not acknowledged")
-            if revocationPending { await endSession(eraseCache: false) }
-            return false
-        }
-        accountDeletion = await endSession(eraseCache: true) ? .pendingServerDeletion : .localCleanupFailed
-        return true
-    }
-
-    public func signOut() async {
-        guard !changingSession, accountDeletion != .submitting else { return }
-        await endSession(eraseCache: false)
-    }
-
-    private func onSessionRevoked(lifetime: CloudAccountLifetime) async {
-        guard isCurrentLifetime(lifetime), !changingSession else { return }
-        if accountDeletion == .submitting {
-            revocationPending = true
-            return
-        }
-        await endSession(eraseCache: false)
-    }
-
-    @discardableResult
-    private func endSession(eraseCache: Bool) async -> Bool {
-        changingSession = true
-        defer { changingSession = false }
-        let previous = scope
-        previous.lifetime.end()
-        stage = .loading
-        clearAccountPresentation()
-        await previous.stop()
-        if enablePush { await push.unregister() }
-        var cleared = await auth.clear()
-        scope = CloudAccountScope(
-            accountId: nil,
-            container: unauthenticatedContainer,
-            environment: environment,
-            auth: auth,
-            urlSession: urlSession,
-        )
-        if eraseCache {
-            do {
-                try previous.container.erase()
-            } catch {
-                cleared = false
-                logger.error("account cache erase failed")
-            }
-        }
-        stage = .unauthenticated
-        if !cleared { errorMessage = "cloud_account_cleanup_failed" }
-        return cleared
     }
 
     // MARK: - Portable archive merge readback

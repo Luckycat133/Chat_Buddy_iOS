@@ -57,12 +57,15 @@ import SwiftUI
         var recents: [String]
     }
 
+    private let storage: StorageService
+
     // MARK: - Init
 
-    init() {
+    init(storage: StorageService = .shared) {
+        self.storage = storage
         // Migrate legacy double-prefixed key to canonical form (idempotent).
-        StorageService.shared.migrate(legacyFullKey: Self.legacyStorageKey, to: Self.storageKey)
-        let saved: StorageData = StorageService.shared.get(Self.storageKey, default: StorageData(favorites: [], recents: []))
+        storage.migrate(legacyFullKey: Self.legacyStorageKey, to: Self.storageKey)
+        let saved: StorageData = storage.get(Self.storageKey, default: StorageData(favorites: [], recents: []))
         favorites = saved.favorites
         recents = saved.recents
     }
@@ -98,6 +101,6 @@ import SwiftUI
     // MARK: - Persistence
 
     private func save() {
-        StorageService.shared.set(Self.storageKey, value: StorageData(favorites: favorites, recents: recents))
+        storage.set(Self.storageKey, value: StorageData(favorites: favorites, recents: recents))
     }
 }

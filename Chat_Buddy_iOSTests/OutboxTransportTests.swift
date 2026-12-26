@@ -166,6 +166,37 @@ final class OutboxTransportTests: XCTestCase {
         XCTAssertEqual(persisted.first(where: { $0.actorId == "friend" })?.lastReadSequence, 3)
     }
 
+    func testHeldInFlightRequestRespectsCancellationWithoutCrashing() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let reply = Data("{\"id\":\"\(messageId)\",\"sequence\":7}".utf8)
+        let script = OutboxHTTPStub.Script([.held(gate, 201, reply)])
+        let url = OutboxHTTPStub.install(script)
+        defer {
+            gate.signal()
+            OutboxHTTPStub.remove(url)
+        }
+        let session = makeSession()
+        let http = makeClient(url, session: session)
+        let context = ModelContext(try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema))
+        let outbox = OutboxStore(context: context)
+        let repository = makeRepository(http, context: context, outbox: outbox)
+        let key = try await repository.enqueueMessage(conversationId: conversationId, content: content)
+
+        let task = Task {
+            try await repository.flushOne(idempotencyKey: key)
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        task.cancel()
+        session.invalidateAndCancel()
+
+        do {
+            _ = try await task.value
+        } catch {
+            XCTAssertTrue(error is CancellationError || error is URLError)
+        }
+        XCTAssertEqual(script.requests.count, 1)
+    }
+
     private func assertMessageRequest(
         _ request: OutboxHTTPStub.CapturedRequest, key: String, replyId: String?,
     ) throws {

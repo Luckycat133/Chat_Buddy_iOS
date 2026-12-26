@@ -29,15 +29,9 @@ enum RAGService {
 
     // MARK: - Constants
 
-    private static let defaultChunkSize = 500
-    private static let defaultOverlap = 100
-    private static let embeddingDim = 256
     private static let bm25K1 = 1.5
     private static let bm25B = 0.75
     private static let storageKey = "ragIndex"
-    /// Legacy key from before the storage-prefix fix — migrated on first load.
-    private static let legacyStorageKey = "chat-buddy:chat-buddy-rag-index"
-    private static var didMigrate = false
 
     private static let stopWordsEn: Set<String> = [
         "the", "be", "to", "of", "and", "a", "in", "that", "have", "i",
@@ -148,12 +142,19 @@ enum RAGService {
 
     // MARK: - Keyword Extraction
 
+    private static let keywordPattern = "[a-z0-9一-鿿]+"
+    private static let keywordRegex: NSRegularExpression? = {
+        do {
+            return try NSRegularExpression(pattern: keywordPattern)
+        } catch {
+            return nil
+        }
+    }()
+
     /// TF-based keyword extraction: tokenize, remove stop words, return top-N by frequency.
     static func extractKeywords(_ text: String, topN: Int = 20) -> [String] {
         let lower = text.lowercased()
-        // Match words (including Chinese characters)
-        let pattern = "[a-z0-9\\u4e00-\\u9fff]+"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let regex = keywordRegex else { return [] }
         let matches = regex.matches(in: lower, range: NSRange(lower.startIndex..., in: lower))
         let tokens = matches.compactMap { Range($0.range, in: lower).map { String(lower[$0]) } }
             .filter { $0.count > 2 && !stopWordsEn.contains($0) && !stopWordsZh.contains($0) }
