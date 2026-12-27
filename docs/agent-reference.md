@@ -88,7 +88,9 @@ Chat_Buddy_iOS/
 │   └── Storage/
 │       ├── StorageService.swift  # UserDefaults wrapper (chat-buddy: prefix)
 │       ├── DataExporter.swift    # JSON backup via fileExporter
-│       └── DataImporter.swift    # JSON restore via fileImporter
+│       ├── DataImporter.swift    # JSON restore via fileImporter
+│       ├── DataImporter+Parsing.swift
+│       └── DataImporter+Persistence.swift
 ├── Models/
 │   ├── Persona.swift             # Persona struct + AgentType enum
 │   ├── PersonaStore.swift        # 13 social companions + 6 task agents + custom personas
