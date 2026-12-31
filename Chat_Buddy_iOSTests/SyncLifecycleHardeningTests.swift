@@ -223,6 +223,78 @@ struct SyncLifecycleHardeningTests {
         #expect(cursorStore.readCursor(accountId: "acc-coalesce") == "cur-2")
     }
 
+    @Test("Sync forwards old and microsecond cursors unchanged across empty and populated pages")
+    func syncForwardsServerCursorTokens() async throws {
+        let host = "sync-opaque-cursor.example.test"
+        defer { StubURLProtocol.unregister(host: host) }
+
+        let initial = WebSyncCursorFixtures.initial
+        let milliseconds = WebSyncCursorFixtures.milliseconds
+        let microseconds1 = WebSyncCursorFixtures.microseconds1
+        let microseconds2 = WebSyncCursorFixtures.microseconds2
+        let event1 = "11111111-1111-4111-8111-111111111111"
+        let event2 = "22222222-2222-4222-8222-222222222222"
+        let event3 = "33333333-3333-4333-8333-333333333333"
+        let responses: [String?: Data] = [
+            nil: try WebSyncCursorFixtures.envelope(cursor: initial),
+            initial: try WebSyncCursorFixtures.envelope(cursor: milliseconds, eventId: event1, hasMore: true),
+            milliseconds: try WebSyncCursorFixtures.envelope(cursor: microseconds1, eventId: event2, hasMore: true),
+            microseconds1: try WebSyncCursorFixtures.envelope(cursor: microseconds2, eventId: event3),
+            microseconds2: try WebSyncCursorFixtures.envelope(cursor: microseconds2),
+        ]
+        let session = makeStubURLSession(host: host) { request in
+            guard let url = request.url, url.path == "/v1/sync",
+                  let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                throw URLError(.badURL)
+            }
+            let cursor = components.queryItems?.first { $0.name == "cursor" }?.value
+            guard let body = responses[cursor] else { throw URLError(.cannotParseResponse) }
+            return (
+                HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                body,
+            )
+        }
+        let env = AppEnvironment(
+            apiBaseURL: URL(string: "https://\(host)")!,
+            realtimeURL: URL(string: "wss://\(host)/v1/realtime")!,
+            bundleIdentifier: "com.chatbuddy.ios.tests",
+            buildNumber: "1",
+            enableDiagnostics: false,
+            apnsEnvironment: .sandbox,
+        )
+        let auth = AuthSession(environment: env)
+        let container = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
+        let context = ModelContext(container)
+        let http = HTTPClient(environment: env, session: auth, urlSession: session)
+        let accountId = "opaque-cursor-account"
+        let cursorStore = SyncCursorStore(context: context)
+        let coordinator = SyncCoordinator(
+            http: http,
+            context: context,
+            cursorStore: cursorStore,
+            outbox: OutboxStore(context: context),
+            flushOutbox: {},
+        )
+
+        try await coordinator.runSync(accountId: accountId, maxPages: 5)
+        #expect(StubURLProtocol.count(for: host) == 1)
+        #expect(cursorStore.readCursor(accountId: accountId) == initial)
+
+        try await coordinator.runSync(accountId: accountId, maxPages: 5)
+        #expect(StubURLProtocol.count(for: host) == 4)
+        #expect(cursorStore.readCursor(accountId: accountId) == microseconds2)
+        #expect(SyncCursorStore(context: ModelContext(container)).readCursor(accountId: accountId) == microseconds2)
+        // All three payloads have identical millisecond Date values. Distinct
+        // event IDs must survive; the precise server cursor drives pagination.
+        let events = try context.fetch(FetchDescriptor<CachedWorldEvent>())
+        #expect(Set(events.map(\.id)) == Set([event1, event2, event3]))
+
+        try await coordinator.runSync(accountId: accountId, maxPages: 5)
+        #expect(StubURLProtocol.count(for: host) == 5)
+        #expect(cursorStore.readCursor(accountId: accountId) == microseconds2)
+        #expect(try context.fetch(FetchDescriptor<CachedWorldEvent>()).count == 3)
+    }
+
     @Test("HTTPClient rejects invalid scheme/host URLs and bounds oversized error bodies")
     func httpClientInvalidURLAndOversizedErrorBody() async throws {
         let env = AppEnvironment(
