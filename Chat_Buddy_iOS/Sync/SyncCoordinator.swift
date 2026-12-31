@@ -116,6 +116,7 @@ public actor SyncCoordinator {
     }
 
     private func performSyncPass(accountId: String, maxPages: Int) async throws {
+        var requestedCursors = Set<String>()
         var pagesFetched = 0
         var completedAllPages = false
         while pagesFetched < maxPages {
@@ -128,6 +129,14 @@ public actor SyncCoordinator {
             )
             try lifetime?.check()
             try Task.checkCancellation()
+            // Only detect cycles within this pass; opaque tokens cannot be ordered.
+            // A terminal echo may replay an idempotent outbox acknowledgement.
+            if let currentCursor { requestedCursors.insert(currentCursor) }
+            let terminalEcho = !envelope.hasMore && envelope.cursor == currentCursor
+            guard !envelope.cursor.isEmpty,
+                  terminalEcho || !requestedCursors.contains(envelope.cursor) else {
+                throw URLError(.cannotParseResponse)
+            }
             try await apply(envelope: envelope, accountId: accountId)
             pagesFetched += 1
             if !envelope.hasMore {

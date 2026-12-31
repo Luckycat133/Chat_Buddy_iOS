@@ -266,19 +266,22 @@ final class RefactorCohesionTests: XCTestCase {
             serverTime: Date(timeIntervalSince1970: 502),
             hasMore: false,
         )
-        let endless = SyncCoordinator.ServerEnvelope(
-            cursor: "cursor-endless",
-            upserts: [],
-            tombstones: [],
-            serverTime: Date(timeIntervalSince1970: 503),
-            hasMore: true,
-        )
+        // Exercise the page cap independently of the repeated-token guard.
+        func endless(_ cursor: String) -> SyncCoordinator.ServerEnvelope {
+            SyncCoordinator.ServerEnvelope(
+                cursor: cursor,
+                upserts: [],
+                tombstones: [],
+                serverTime: Date(timeIntervalSince1970: 503),
+                hasMore: true,
+            )
+        }
 
         let script = OutboxHTTPStub.Script([
             .response(200, try encoder.encode(page1)),
             .response(200, try encoder.encode(page2)),
-            .response(200, try encoder.encode(endless)),
-            .response(200, try encoder.encode(endless)),
+            .response(200, try encoder.encode(endless("cursor-limit-1"))),
+            .response(200, try encoder.encode(endless("cursor-limit-2"))),
         ])
         let url = OutboxHTTPStub.install(script)
         let config = URLSessionConfiguration.ephemeral

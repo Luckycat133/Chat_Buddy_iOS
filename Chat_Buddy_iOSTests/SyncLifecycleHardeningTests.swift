@@ -223,25 +223,9 @@ struct SyncLifecycleHardeningTests {
         #expect(cursorStore.readCursor(accountId: "acc-coalesce") == "cur-2")
     }
 
-    @Test("Sync forwards old and microsecond cursors unchanged across empty and populated pages")
-    func syncForwardsServerCursorTokens() async throws {
-        let host = "sync-opaque-cursor.example.test"
-        defer { StubURLProtocol.unregister(host: host) }
-
-        let initial = WebSyncCursorFixtures.initial
-        let milliseconds = WebSyncCursorFixtures.milliseconds
-        let microseconds1 = WebSyncCursorFixtures.microseconds1
-        let microseconds2 = WebSyncCursorFixtures.microseconds2
-        let event1 = "11111111-1111-4111-8111-111111111111"
-        let event2 = "22222222-2222-4222-8222-222222222222"
-        let event3 = "33333333-3333-4333-8333-333333333333"
-        let responses: [String?: Data] = [
-            nil: try WebSyncCursorFixtures.envelope(cursor: initial),
-            initial: try WebSyncCursorFixtures.envelope(cursor: milliseconds, eventId: event1, hasMore: true),
-            milliseconds: try WebSyncCursorFixtures.envelope(cursor: microseconds1, eventId: event2, hasMore: true),
-            microseconds1: try WebSyncCursorFixtures.envelope(cursor: microseconds2, eventId: event3),
-            microseconds2: try WebSyncCursorFixtures.envelope(cursor: microseconds2),
-        ]
+    private func makePaginationFixture(
+        host: String, responses: [String?: Data],
+    ) throws -> (SyncCoordinator, ModelContainer, ModelContext) {
         let session = makeStubURLSession(host: host) { request in
             guard let url = request.url, url.path == "/v1/sync",
                   let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
@@ -266,7 +250,6 @@ struct SyncLifecycleHardeningTests {
         let container = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
         let context = ModelContext(container)
         let http = HTTPClient(environment: env, session: auth, urlSession: session)
-        let accountId = "opaque-cursor-account"
         let cursorStore = SyncCursorStore(context: context)
         let coordinator = SyncCoordinator(
             http: http,
@@ -275,6 +258,32 @@ struct SyncLifecycleHardeningTests {
             outbox: OutboxStore(context: context),
             flushOutbox: {},
         )
+
+        return (coordinator, container, context)
+    }
+
+    @Test("Sync forwards old and microsecond cursors unchanged across empty and populated pages")
+    func syncForwardsServerCursorTokens() async throws {
+        let host = "sync-opaque-cursor.example.test"
+        defer { StubURLProtocol.unregister(host: host) }
+
+        let initial = WebSyncCursorFixtures.initial
+        let milliseconds = WebSyncCursorFixtures.milliseconds
+        let microseconds1 = WebSyncCursorFixtures.microseconds1
+        let microseconds2 = WebSyncCursorFixtures.microseconds2
+        let event1 = "11111111-1111-4111-8111-111111111111"
+        let event2 = "22222222-2222-4222-8222-222222222222"
+        let event3 = "33333333-3333-4333-8333-333333333333"
+        let responses: [String?: Data] = [
+            nil: try WebSyncCursorFixtures.envelope(cursor: initial),
+            initial: try WebSyncCursorFixtures.envelope(cursor: milliseconds, eventId: event1, hasMore: true),
+            milliseconds: try WebSyncCursorFixtures.envelope(cursor: microseconds1, eventId: event2, hasMore: true),
+            microseconds1: try WebSyncCursorFixtures.envelope(cursor: microseconds2, eventId: event3),
+            microseconds2: try WebSyncCursorFixtures.envelope(cursor: microseconds2),
+        ]
+        let (coordinator, container, context) = try makePaginationFixture(host: host, responses: responses)
+        let accountId = "opaque-cursor-account"
+        let cursorStore = SyncCursorStore(context: context)
 
         try await coordinator.runSync(accountId: accountId, maxPages: 5)
         #expect(StubURLProtocol.count(for: host) == 1)
@@ -293,6 +302,36 @@ struct SyncLifecycleHardeningTests {
         #expect(StubURLProtocol.count(for: host) == 5)
         #expect(cursorStore.readCursor(accountId: accountId) == microseconds2)
         #expect(try context.fetch(FetchDescriptor<CachedWorldEvent>()).count == 3)
+    }
+
+    @Test("Reject a stalled or regressive page before applying it", arguments: [true, false])
+    func rejectCursorCycle(stalled: Bool) async throws {
+        let host = stalled ? "sync-stall.example.test" : "sync-cycle.example.test"
+        defer { StubURLProtocol.unregister(host: host) }
+        let first = WebSyncCursorFixtures.initial
+        let second = WebSyncCursorFixtures.milliseconds
+        let responses: [String?: Data] = [
+            nil: try WebSyncCursorFixtures.envelope(cursor: first, hasMore: true),
+            first: try WebSyncCursorFixtures.envelope(cursor: second, hasMore: true),
+            second: try WebSyncCursorFixtures.envelope(
+                cursor: stalled ? second : first,
+                eventId: "44444444-4444-4444-8444-444444444444",
+                hasMore: stalled,
+            ),
+        ]
+        let (coordinator, container, _) = try makePaginationFixture(host: host, responses: responses)
+        let accountId = "opaque-cursor-account"
+
+        do {
+            try await coordinator.runSync(accountId: accountId, maxPages: 5)
+            Issue.record("Invalid sync page accepted")
+        } catch let error as URLError {
+            #expect(error.code == .cannotParseResponse)
+        }
+        #expect(StubURLProtocol.count(for: host) == 3)
+        let fresh = ModelContext(container)
+        #expect(SyncCursorStore(context: fresh).readCursor(accountId: accountId) == second)
+        #expect(try fresh.fetch(FetchDescriptor<CachedWorldEvent>()).isEmpty)
     }
 
     @Test("HTTPClient rejects invalid scheme/host URLs and bounds oversized error bodies")
