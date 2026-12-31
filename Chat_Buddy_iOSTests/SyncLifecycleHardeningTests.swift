@@ -304,6 +304,52 @@ struct SyncLifecycleHardeningTests {
         #expect(try context.fetch(FetchDescriptor<CachedWorldEvent>()).count == 3)
     }
 
+    @Test("Failed cursor save stops pagination and preserves the last committed token", arguments: [true, false])
+    func cursorCommitFailure(existing: Bool) async throws {
+        let host = existing ? "cursor-update.example.test" : "cursor-insert.example.test"
+        defer { StubURLProtocol.unregister(host: host) }
+        let body = try WebSyncCursorFixtures.envelope(
+            cursor: WebSyncCursorFixtures.microseconds1, hasMore: true,
+        )
+        let session = makeStubURLSession(host: host) { request in
+            guard let url = request.url else { throw URLError(.badURL) }
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+        let env = AppEnvironment(
+            apiBaseURL: URL(string: "https://\(host)")!,
+            realtimeURL: URL(string: "wss://\(host)/v1/realtime")!,
+            bundleIdentifier: "com.chatbuddy.ios.tests",
+            buildNumber: "1",
+            enableDiagnostics: false,
+            apnsEnvironment: .sandbox,
+        )
+        let container = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
+        let context = ModelContext(container)
+        let original = existing ? WebSyncCursorFixtures.milliseconds : nil
+        if let original {
+            try SyncCursorStore(context: context).commitCursor(accountId: host, cursor: original)
+        }
+        let store = SyncCursorStore(context: context) { _ in throw URLError(.cannotWriteToFile) }
+        let coordinator = SyncCoordinator(
+            http: HTTPClient(environment: env, session: AuthSession(environment: env), urlSession: session),
+            context: context,
+            cursorStore: store,
+            outbox: OutboxStore(context: context),
+            flushOutbox: {},
+        )
+        do {
+            try await coordinator.runSync(accountId: host, maxPages: 3)
+            Issue.record("A failed cursor commit must stop the sync pass")
+        } catch let error as URLError {
+            #expect(error.code == .cannotWriteToFile)
+        }
+        #expect(StubURLProtocol.count(for: host) == 1)
+        #expect(try store.readChecked(accountId: host) == original)
+        try context.save()
+        let fresh = SyncCursorStore(context: ModelContext(container))
+        #expect(try fresh.readChecked(accountId: host) == original)
+    }
+
     @Test("Reject a stalled or regressive page before applying it", arguments: [true, false])
     func rejectCursorCycle(stalled: Bool) async throws {
         let host = stalled ? "sync-stall.example.test" : "sync-cycle.example.test"

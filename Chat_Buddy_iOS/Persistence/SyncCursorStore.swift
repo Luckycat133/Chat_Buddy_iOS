@@ -19,35 +19,62 @@ public final class SyncCursorStore {
 
 
 
-    public init(context: ModelContext) {
-        self.context = context
+    private let persist: @MainActor (ModelContext) throws -> Void
+
+    public convenience init(context: ModelContext) {
+        self.init(context: context, persist: { try $0.save() })
     }
 
-    public func readCursor(accountId: String) -> String? {
+    init(context: ModelContext, persist: @escaping @MainActor (ModelContext) throws -> Void) {
+        self.context = context
+        self.persist = persist
+    }
+
+    private func row(accountId: String) throws -> CachedSyncCursor? {
         let descriptor = FetchDescriptor<CachedSyncCursor>(
             predicate: #Predicate { $0.accountId == accountId },
         )
-        return (try? context.fetch(descriptor))?.first?.cursor
+        return try context.fetch(descriptor).first
+    }
+
+    // Keep the nonthrowing API for legacy callers. Sync must distinguish
+    // a missing row (initial sync) from an unreadable cursor.
+    public func readCursor(accountId: String) -> String? {
+        try? readChecked(accountId: accountId)
+    }
+
+    func readChecked(accountId: String) throws -> String? {
+        try row(accountId: accountId)?.cursor
     }
 
     public func writeCursor(accountId: String, cursor: String) {
-        if let existing = try? context.fetch(
-            FetchDescriptor<CachedSyncCursor>(
-                predicate: #Predicate { $0.accountId == accountId },
-            )
-        ).first {
+        try? commitCursor(accountId: accountId, cursor: cursor)
+    }
+
+    func commitCursor(accountId: String, cursor: String) throws {
+        // Restore only the cursor on failure. Rolling back the shared context
+        // could discard unrelated edits or outbox work.
+        if let existing = try row(accountId: accountId) {
+            let previous = (existing.cursor, existing.updatedAt)
             existing.cursor = cursor
             existing.updatedAt = Date()
+            do {
+                try persist(context)
+            } catch {
+                existing.cursor = previous.0
+                existing.updatedAt = previous.1
+                throw error
+            }
         } else {
-            context.insert(
-                CachedSyncCursor(
-                    accountId: accountId,
-                    cursor: cursor,
-                    updatedAt: Date(),
-                ),
-            )
+            let inserted = CachedSyncCursor(accountId: accountId, cursor: cursor, updatedAt: Date())
+            context.insert(inserted)
+            do {
+                try persist(context)
+            } catch {
+                context.delete(inserted)
+                throw error
+            }
         }
-        try? context.save()
     }
 
     public func clearCursor(accountId: String) {

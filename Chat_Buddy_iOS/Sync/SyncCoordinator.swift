@@ -122,7 +122,8 @@ public actor SyncCoordinator {
         while pagesFetched < maxPages {
             try lifetime?.check()
             try Task.checkCancellation()
-            let currentCursor = await cursor(for: accountId)
+            let currentCursor = try await cursor(for: accountId)
+            try Task.checkCancellation()
             let envelope = try await http.get(
                 Endpoints.sync(cursor: currentCursor),
                 as: ServerEnvelope.self,
@@ -153,10 +154,10 @@ public actor SyncCoordinator {
         }
     }
 
-    private func cursor(for accountId: String) async -> String? {
-        await MainActor.run {
-            self.lifetime.ifActive(fallback: nil) {
-                self.cursorStore.readCursor(accountId: accountId)
+    private func cursor(for accountId: String) async throws -> String? {
+        try await MainActor.run {
+            try self.lifetime.performIfActive {
+                try self.cursorStore.readChecked(accountId: accountId)
             }
         }
     }
@@ -179,7 +180,7 @@ public actor SyncCoordinator {
                         try self.outbox.markAccepted(id: entry.id)
                     }
                 }
-                self.cursorStore.writeCursor(accountId: accountId, cursor: envelope.cursor)
+                try self.cursorStore.commitCursor(accountId: accountId, cursor: envelope.cursor)
             }
         }
     }
