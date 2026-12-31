@@ -39,7 +39,11 @@ public actor SyncCoordinator {
     private let flushOutbox: @Sendable () async -> Void
     private let lifetime: CloudAccountLifetime?
     private let logger = CloudLogger.sync
-    private var activeSyncTask: Task<Void, Error>?
+    private struct Flight {
+        let accountId: String
+        let task: Task<Void, Error>
+    }
+    private var activeSync: Flight?
     private var pendingFollowUpSync = false
     private var syncGeneration: UInt64 = 0
 
@@ -73,9 +77,11 @@ public actor SyncCoordinator {
     public func runSync(accountId: String, maxPages: Int = SyncCoordinator.maxPagesPerSyncPass) async throws {
         guard maxPages > 0 else { throw URLError(.cannotParseResponse) }
         try lifetime?.check()
-        if let existing = activeSyncTask, !existing.isCancelled {
+        guard http.permitsSync(for: accountId) else { throw CancellationError() }
+        if let existing = activeSync, !existing.task.isCancelled {
+            guard existing.accountId == accountId else { throw CancellationError() }
             pendingFollowUpSync = true
-            try await existing.value
+            try await existing.task.value
             return
         }
         syncGeneration &+= 1
@@ -84,10 +90,10 @@ public actor SyncCoordinator {
             guard let self else { return }
             try await self.runSyncLoop(accountId: accountId, maxPages: maxPages, generation: generation)
         }
-        activeSyncTask = task
+        activeSync = Flight(accountId: accountId, task: task)
         defer {
-            if syncGeneration == generation, activeSyncTask == task {
-                activeSyncTask = nil
+            if syncGeneration == generation, activeSync?.task == task {
+                activeSync = nil
                 pendingFollowUpSync = false
             }
         }

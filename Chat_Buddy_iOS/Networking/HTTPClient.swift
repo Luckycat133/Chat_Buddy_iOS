@@ -68,6 +68,16 @@ public actor HTTPClient {
         self.encoder = encoder
     }
 
+    // A view can suspend while fetching its account ID and resume with
+    // another scope's HTTP client. Check the immutable token binding before
+    // reading a cursor or joining an in-flight sync. Unscoped clients retain
+    // the public initializer's behavior; signed-out app scopes cannot sync.
+    nonisolated func permitsSync(for requestedID: String) -> Bool {
+        guard !requestedID.isEmpty else { return false }
+        if let accountId { return accountId == requestedID }
+        return lifetime == nil
+    }
+
     func invalidate() {
         lifetime?.end()
         if ownsURLSession { urlSession.invalidateAndCancel() }

@@ -152,6 +152,44 @@ struct SyncLifecycleHardeningTests {
         }
     }
 
+    @Test("A stale account cannot sync through a switched or signed-out client",
+          arguments: [true, false])
+    func rejectsStaleSyncAccount(signedIn: Bool) async throws {
+        let host = signedIn ? "sync-switch.example.test" : "sync-signed-out.example.test"
+        defer { StubURLProtocol.unregister(host: host) }
+        let session = makeStubURLSession(host: host) { _ in throw URLError(.badURL) }
+        let env = AppEnvironment(
+            apiBaseURL: URL(string: "https://\(host)")!,
+            realtimeURL: URL(string: "wss://\(host)/v1/realtime")!,
+            bundleIdentifier: "com.chatbuddy.ios.tests",
+            buildNumber: "1", enableDiagnostics: false, apnsEnvironment: .sandbox,
+        )
+        let lifetime = CloudAccountLifetime()
+        let http = HTTPClient(
+            environment: env, session: AuthSession(environment: env),
+            urlSession: session, lifetime: lifetime,
+            accountId: signedIn ? "new" : nil, ownsURLSession: true,
+        )
+        let container = try ModelContainerFactory.makeInMemory(schema: ModelContainerFactory.schema)
+        let context = ModelContext(container)
+        let store = SyncCursorStore(context: context)
+        try store.commitCursor(accountId: "old", cursor: "old-page")
+        let coordinator = SyncCoordinator(
+            http: http, context: context, cursorStore: store,
+            outbox: OutboxStore(context: context),
+            flushOutbox: { Issue.record("Stale sync must not flush the outbox") },
+            lifetime: lifetime,
+        )
+        #expect(http.permitsSync(for: "new") == signedIn)
+        do {
+            try await coordinator.initialSync(accountId: "old")
+            Issue.record("Stale sync must be cancelled")
+        } catch is CancellationError {}
+        #expect(StubURLProtocol.count(for: host) == 0)
+        #expect(try store.readChecked(accountId: "old") == "old-page")
+        #expect(try store.readChecked(accountId: "new") == nil)
+    }
+
     @Test("Concurrent SyncCoordinator.runSync calls coalesce safely without racing page writes")
     func concurrentRunSyncCoalesces() async throws {
         let host = "sync-coalesce.example.test"
@@ -208,7 +246,18 @@ struct SyncLifecycleHardeningTests {
         )
 
         async let firstSync: Void = coordinator.runSync(accountId: "acc-coalesce")
-        _ = firstRequestStarted.wait(timeout: .now() + 2)
+        // Cursor reads need MainActor. Never block it waiting for the first request.
+        let started = await Task.detached {
+            firstRequestStarted.wait(timeout: .now() + 3) == .success
+        }.value
+        try #require(started)
+        defer { gate.signal() }
+        do {
+            try await coordinator.runSync(accountId: "acc-other")
+            Issue.record("A different account must not join the active flight")
+        } catch is CancellationError {}
+        #expect(StubURLProtocol.count(for: host) == 1)
+        #expect(try cursorStore.readChecked(accountId: "acc-other") == nil)
 
         let secondTask = Task {
             try await coordinator.runSync(accountId: "acc-coalesce")
